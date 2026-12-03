@@ -49,6 +49,24 @@ describe('peticiones', () => {
   beforeEach(() => { fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock); });
   afterEach(() => { vi.unstubAllGlobals(); });
 
+  it('una caída al renovar no se confunde con una sesión rechazada ni borra el token', async () => {
+    const { http, tokenStore, UNAUTHORIZED_EVENT, CONNECTION_LOST_EVENT } = await cargarCliente();
+    tokenStore.set('anterior'); const unauthorized = vi.fn(); const disconnected = vi.fn();
+    window.addEventListener(UNAUTHORIZED_EVENT, unauthorized); window.addEventListener(CONNECTION_LOST_EVENT, disconnected);
+    fetchMock.mockResolvedValueOnce(json(401, {})).mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    try {
+      await expect(http.get('/yo/perfil')).rejects.toMatchObject({ status: 0 });
+      expect(tokenStore.get()).toBe('anterior'); expect(unauthorized).not.toHaveBeenCalled(); expect(disconnected).toHaveBeenCalledOnce();
+    } finally { window.removeEventListener(UNAUTHORIZED_EVENT, unauthorized); window.removeEventListener(CONNECTION_LOST_EVENT, disconnected); }
+  });
+
+  it('un 503 en refresco es una caída temporal, mientras un 401 es rechazo de sesión', async () => {
+    let client = await cargarCliente(); fetchMock.mockResolvedValueOnce(json(503, {}));
+    await expect(client.http.refreshSession()).rejects.toMatchObject({ status: 503 });
+    client = await cargarCliente(); fetchMock.mockResolvedValueOnce(json(401, {}));
+    expect(await client.http.refreshSession()).toBe(false);
+  });
+
   it('envía el token Bearer y la cookie (credentials: include)', async () => {
     const { http, tokenStore } = await cargarCliente();
     tokenStore.set('abc');

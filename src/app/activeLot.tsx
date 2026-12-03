@@ -17,9 +17,9 @@ export function setActiveLotId(id: string) {
 }
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 
-export function useActiveLot() {
+export function useActiveLot(enabled = true) {
   const stored = useSyncExternalStore(subscribe, () => current, () => null);
-  const lots = useLots();
+  const lots = useLots(enabled);
   const list = lots.data ?? [];
   const lotId = list.some(l => l.id === stored) ? stored! : list[0]?.id ?? '';
   return { lotId, lots, setLotId: setActiveLotId };

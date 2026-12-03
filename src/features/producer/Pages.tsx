@@ -1,3 +1,4 @@
+import { http } from '@/data/http/client';
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -8,10 +9,12 @@ import { usePageMeta } from '@/app/pageMeta';
 import { useAuth } from '@/app/auth';
 import { services } from '@/data/services';
 import { useFarm, useLots, usePlannings } from '@/data/hooks';
-import { addDaysIso, daysSince, fDate, fLong, fMtd, fNumeric, todayIso } from '@/core/utils/format';
+import { addDaysIso, daysSince, fDate, fDateTime, fLong, fMtd, fNumeric, todayIso } from '@/core/utils/format';
 import { Q } from '@/features/shared/Query';
 import PlanningDetail from '@/features/shared/PlanningDetail';
 import type { Lot } from '@/data/models/types';
+import { isConnectionFailure } from '@/data/http/client';
+import { loadFormContext, pendingReports, queueReport, syncProducerReports } from '@/data/offlineProducer';
 
 /** Nombre del predio del productor en sesión (lo entrega el backend). */
 const useFarmName = () => { const f = useFarm(); return f.data?.name ?? ''; };
@@ -47,7 +50,7 @@ export function ProducerHome() {
           <>
             <DataTable rows={cs} rowKey={c => c.lot.id} noun="lotes" columns={[
               { header: 'Lote', cell: c => <b>{c.lot.name}</b> },
-              { header: 'Trampas revisadas', cell: c => `${c.lot.trapsRead} de ${c.lot.trapsTotal}` },
+              { header: 'Trampas revisadas', cell: c => c.lot.indicatorsAvailable ? `${c.lot.trapsRead} de ${c.lot.trapsTotal}` : 'Sin indicador disponible' },
               { header: 'Moscas por trampa al día', cell: c => c.mtd == null ? <None>Sin lecturas</None> : <b>{fMtd(c.mtd)}</b> },
               { header: 'Situación fitosanitaria', cell: c => <ScenarioBadge s={c.lot.scenario} /> },
               { header: 'Última aplicación', cell: c => c.lastApplication === 'Sin registro' ? <None /> : c.lastApplication },
@@ -138,18 +141,28 @@ export function Applications() {
   );
 }
 
-const UNITS = ['ml por L de agua', 'L por hectárea', 'kg por hectárea'];
+interface UnitOption {id:number;descripcion:string;atributos:{unid_simbolo?:string;unid_magnitud?:string}}
+const useUnits=(enabled=true)=>useQuery({queryKey:['catalog','unidad_medida'],queryFn:()=>http.get<UnitOption[]>('/catalogos/unidad_medida'),enabled});
+const symbol=(u:UnitOption)=>u.atributos.unid_simbolo ?? u.descripcion;
+
 export function NewApplication() {
-  usePageMeta('Registrar aplicación', 'Aplicación · nuevo registro'); const { user } = useAuth(); const lots = useLots(); const nav = useNavigate(); const qc = useQueryClient(); const toast = useToast(); const [sp] = useSearchParams();
-  const prods = useQuery({ queryKey: ['catalogItems', 'productos'], queryFn: () => services.program.catalogItems('productos') });
-  const [f, setF] = useState({ lotId: sp.get('lote') ?? '', at: todayIso(), product: '', dose: '', unit: UNITS[0], area: '', who: user?.name ?? '' }); const [errs, setErrs] = useState<Record<string, string>>({});
-  const m = useMutation({ mutationFn: () => services.producer.registerApplication({ lotId: f.lotId, at: f.at + 'T12:00:00', product: f.product, dose: `${f.dose} ${f.unit}`, areaHa: Number(f.area), responsible: f.who }), onSuccess: () => { qc.invalidateQueries(); toast('Aplicación registrada.'); nav('/productor/aplicaciones'); } });
+  usePageMeta('Registrar aplicación', 'Aplicación · nuevo registro'); const { user, offline } = useAuth(); const onlineLots = useLots(!offline); const nav = useNavigate(); const qc = useQueryClient(); const toast = useToast(); const [sp] = useSearchParams();
+  const onlineUnits=useUnits(!offline); const cached=useQuery({queryKey:['offline-forms',user?.id],queryFn:()=>loadFormContext(user!.id),enabled:offline && !!user,networkMode:'always'});
+  const lots={data:offline?cached.data?.lots:onlineLots.data}; const units={data:offline?cached.data?.units:onlineUnits.data,error:offline?cached.error:onlineUnits.error};
+  const [registrationId]=useState(()=>crypto.randomUUID());
+  const [f, setF] = useState({ lotId: sp.get('lote') ?? '', at: todayIso(), product: '', dose: '', unit: '', area: '', who: user?.name ?? '' }); const [errs, setErrs] = useState<Record<string, string>>({});
+  const m = useMutation({ mutationFn: async () => {
+    const payload={ lotId: f.lotId, at: f.at + 'T12:00:00', product: f.product, dose: `${f.dose}`, registrationId, doseValue:Number(f.dose),doseUnitId:Number(f.unit),areaUnitId:units.data?.find(u=>symbol(u)==='ha')?.id, areaHa: Number(f.area), responsible: f.who };
+    const queue=async()=>{await queueReport({id:registrationId,ownerId:user!.id,kind:'aplicacion',lotId:f.lotId,capturedAt:new Date().toISOString(),payload});return 'pending' as const;};
+    if (offline || !navigator.onLine) return queue();
+    try {await services.producer.registerApplication(payload);return 'sent' as const;} catch(error) {if(isConnectionFailure(error)) return queue();throw error;}
+  }, onSuccess: state => { qc.invalidateQueries(); toast(state==='sent'?'Aplicación registrada.':'Aplicación guardada en este equipo. Sincronízala cuando vuelvas a tener conexión.'); nav(state==='sent'?'/productor/aplicaciones':'/productor/pendientes'); } });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const lotArea = lots.data?.find(l => l.id === f.lotId)?.areaHa;
   const go = () => {
     const e: Record<string, string> = {};
     if (!f.lotId) e.lotId = 'Selecciona el lote.'; if (!f.at) e.at = 'Indica la fecha.'; else if (f.at > todayIso()) e.at = 'La fecha no puede ser futura.';
-    if (!f.product) e.product = 'Selecciona el producto aplicado.'; if (!(Number(f.dose) > 0)) e.dose = 'La dosis debe ser mayor que 0.';
+    if (!f.product.trim()) e.product = 'Indica el producto aplicado.'; if(!f.unit || !units.data?.some(u=>symbol(u)==='ha')) e.dose='Selecciona una unidad; el catálogo debe incluir hectáreas.'; if (!(Number(f.dose) > 0)) e.dose = 'La dosis debe ser mayor que 0.';
     if (!(Number(f.area) > 0)) e.area = 'El área debe ser mayor que 0.'; else if (lotArea && Number(f.area) > lotArea) e.area = `El área no puede superar la del lote (${String(lotArea).replace('.', ',')} ha).`;
     if (!f.who.trim()) e.who = 'Indica quién aplicó.'; setErrs(e); if (!Object.keys(e).length) m.mutate();
   };
@@ -162,13 +175,13 @@ export function NewApplication() {
               <Field label="Lote" error={errs.lotId}><Select value={f.lotId} onChange={set('lotId')} className={errs.lotId ? 'border-danger' : ''}><option value="">Selecciona un lote</option>{lots.data?.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</Select></Field>
               <Field label="Fecha de la aplicación" error={errs.at}><Input type="date" max={todayIso()} value={f.at} onChange={set('at')} className={errs.at ? 'border-danger' : ''} /></Field>
             </div>
-            <Field label="Producto aplicado" error={errs.product} hint="Elige uno de los productos registrados."><Select value={f.product} onChange={set('product')} className={errs.product ? 'border-danger' : ''}><option value="">Selecciona un producto</option>{prods.data?.map(p => <option key={p}>{p}</option>)}</Select></Field>
+            <Field label="Producto aplicado" error={errs.product} hint="Escribe el nombre del producto que aplicaste."><Input value={f.product} maxLength={150} onChange={set('product')} /></Field>
             <div className="grid gap-3 md:grid-cols-2">
-              <Field label="Dosis" error={errs.dose}><div className="flex gap-2"><Input type="number" min={0} step="any" value={f.dose} onChange={set('dose')} className={errs.dose ? 'border-danger' : ''} /><Select value={f.unit} onChange={set('unit')} className="w-44">{UNITS.map(u => <option key={u}>{u}</option>)}</Select></div></Field>
+              <Field label="Dosis" error={errs.dose}><div className="flex gap-2"><Input type="number" min={0} step="any" value={f.dose} onChange={set('dose')} className={errs.dose ? 'border-danger' : ''} /><Select value={f.unit} onChange={set('unit')} className="w-44"><option value="">Unidad</option>{units.data?.filter(u=>u.atributos.unid_magnitud!=='area').map(u=><option key={u.id} value={u.id}>{symbol(u)} · {u.descripcion}</option>)}</Select></div></Field>
               <Field label="Área tratada (ha)" error={errs.area}><Input type="number" min={0} step="0.1" value={f.area} onChange={set('area')} className={errs.area ? 'border-danger' : ''} /></Field>
             </div>
             <Field label="Persona responsable" error={errs.who}><Input value={f.who} onChange={set('who')} /></Field>
-            {m.error && <ErrorBox error={m.error} />}
+            {(m.error || units.error) && <ErrorBox error={m.error ?? units.error} />}
             <div className="flex justify-center gap-3 pt-2"><Button disabled={m.isPending} onClick={go}>Guardar aplicación</Button><Button variant="secondary" onClick={() => nav('/productor/aplicaciones')}>Cancelar</Button></div>
           </div>
       </FormLayout>
@@ -183,27 +196,38 @@ export function Harvests() {
     <div className="space-y-4">
       <PageActions intro="Registra cuándo esperas cosechar y cuándo cosechaste."><Button onClick={() => nav('/productor/cosecha/registrar')}>Registrar cosecha</Button></PageActions>
       <Section title="Cosecha por lote">
-        <Q q={q}>{hs => <DataTable rows={hs} rowKey={h => h.lotId} noun="registros" footnote="La cosecha es autoreporte: queda en tu historial y no cambia el resultado de la inspección oficial." columns={[
+        <Q q={q}>{hs => <DataTable rows={hs} rowKey={h => h.recordId ?? h.lotId} noun="registros" footnote="La cosecha es autoreporte: queda en tu historial y no cambia el resultado de la inspección oficial." columns={[
           { header: 'Lote', cell: h => <b>{h.lotLabel}</b> },
           { header: 'Cosecha esperada', cell: h => h.expectedDate ? <span><b>{fDate(h.expectedDate)}</b>{h.expectedKg ? ` · ${h.expectedKg} kg` : ''}</span> : <None /> },
           { header: 'Cosecha real', cell: h => h.actualDate ? <span><b>{fDate(h.actualDate)}</b>{h.actualKg ? ` · ${h.actualKg} kg` : ''}</span> : <None /> },
           { header: 'Registro', cell: h => h.expectedDate || h.actualDate ? <Badge tone="info">Autoreporte</Badge> : <None>—</None> },
-          { header: '', cell: h => <button className="text-[12px] font-semibold text-brand" onClick={() => nav(`/productor/cosecha/registrar?lote=${h.lotId}`)}>{h.expectedDate && !h.actualDate ? 'Registrar cosecha real' : 'Registrar'} ›</button> }]} />}</Q>
+          { header: '', cell: h => <button className="text-[12px] font-semibold text-brand" onClick={() => nav(`/productor/cosecha/registrar?lote=${h.lotId}&registro=${h.recordId ?? ''}`)}>{h.expectedDate && !h.actualDate ? 'Registrar cosecha real' : 'Registrar'} ›</button> }]} />}</Q>
       </Section>
     </div>
   );
 }
 
 export function NewHarvest() {
-  usePageMeta('Registrar cosecha', 'Cosecha · nuevo registro'); const lots = useLots(); const nav = useNavigate(); const qc = useQueryClient(); const toast = useToast(); const [sp] = useSearchParams();
+  const {user,offline}=useAuth(); const onlineUnits=useUnits(!offline); const existing=useHarvests(); const [registrationId]=useState(()=>crypto.randomUUID());
+  usePageMeta('Registrar cosecha', 'Cosecha · nuevo registro'); const onlineLots = useLots(!offline); const nav = useNavigate(); const qc = useQueryClient(); const toast = useToast(); const [sp] = useSearchParams();
+  const cached=useQuery({queryKey:['offline-forms',user?.id],queryFn:()=>loadFormContext(user!.id),enabled:offline && !!user,networkMode:'always'});
+  const lots={data:offline?cached.data?.lots:onlineLots.data}; const units={data:offline?cached.data?.units:onlineUnits.data,error:offline?cached.error:onlineUnits.error};
   const [f, setF] = useState({ lotId: sp.get('lote') ?? '', expectedDate: '', expectedKg: '', actualDate: '', actualKg: '' }); const [errs, setErrs] = useState<Record<string, string>>({});
-  const m = useMutation({ mutationFn: () => services.producer.saveHarvest({ lotId: f.lotId, expectedDate: f.expectedDate || undefined, expectedKg: f.expectedKg ? Number(f.expectedKg) : undefined, actualDate: f.actualDate || undefined, actualKg: f.actualKg ? Number(f.actualKg) : undefined }), onSuccess: () => { qc.invalidateQueries(); toast('Cosecha guardada.'); nav('/productor/cosecha'); } });
+  const record=existing.data?.find(h=>h.recordId===sp.get('registro'));
+  useEffect(()=>{if(record) setF({lotId:record.lotId,expectedDate:record.expectedDate ?? '',expectedKg:String(record.expectedKg ?? ''),actualDate:record.actualDate ?? '',actualKg:String(record.actualKg ?? '')});},[record]);
+  const m = useMutation({ mutationFn: async () => {
+    const payload={ registrationId,recordId:record?.recordId,version:record?.version,unitId:units.data?.find(u=>symbol(u)===(record?.unit ?? 'kg'))?.id, lotId: f.lotId, expectedDate: f.expectedDate || undefined, expectedKg: f.expectedKg ? Number(f.expectedKg) : undefined, actualDate: f.actualDate || undefined, actualKg: f.actualKg ? Number(f.actualKg) : undefined,capturedAt:new Date().toISOString() };
+    const queue=async()=>{if(payload.recordId) throw new Error('La corrección de una cosecha requiere conexión.');await queueReport({id:registrationId,ownerId:user!.id,kind:'cosecha',lotId:f.lotId,capturedAt:payload.capturedAt,payload});return 'pending' as const;};
+    if (offline || !navigator.onLine) return queue();
+    try {await services.producer.saveHarvest(payload);return 'sent' as const;} catch(error) {if(isConnectionFailure(error)) return queue();throw error;}
+  }, onSuccess: state => { qc.invalidateQueries(); toast(state==='sent'?'Cosecha guardada.':'Cosecha guardada en este equipo. Sincronízala cuando vuelvas a tener conexión.'); nav(state==='sent'?'/productor/cosecha':'/productor/pendientes'); } });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const go = () => {
     const e: Record<string, string> = {};
-    if (!f.lotId) e.lotId = 'Selecciona el lote.'; if (!f.expectedDate && !f.actualDate) e.expectedDate = 'Registra la cosecha esperada o la real.';
-    if (f.expectedDate && !f.expectedKg) e.expectedKg = 'Indica el volumen esperado.'; if (f.actualDate && !f.actualKg) e.actualKg = 'Indica el volumen real.';
-    if ((f.expectedKg && Number(f.expectedKg) <= 0)) e.expectedKg = 'El volumen debe ser mayor que 0.'; if (f.actualKg && Number(f.actualKg) <= 0) e.actualKg = 'El volumen debe ser mayor que 0.';
+    if (offline && sp.has('registro')) e.lotId='Para corregir una cosecha debes volver a conectarte.';
+    if (!f.lotId) e.lotId = 'Selecciona el lote.'; if (!f.expectedDate) e.expectedDate = 'Indica la fecha esperada.'; if(f.expectedKg==='') e.expectedKg='Indica el volumen esperado.'; if(!units.data?.some(u=>symbol(u)===(record?.unit ?? 'kg'))) e.expectedKg='La unidad de cosecha no está disponible en el catálogo.';
+    if (f.expectedDate && !f.expectedKg) e.expectedKg = 'Indica el volumen esperado.'; if (!!f.actualDate !== (f.actualKg!=='')) e.actualKg = 'Indica el volumen real.';
+    if ((f.expectedKg && Number(f.expectedKg) < 0)) e.expectedKg = 'El volumen debe ser mayor que 0.'; if (f.actualKg && Number(f.actualKg) < 0) e.actualKg = 'El volumen debe ser mayor que 0.';
     if (f.actualDate && f.actualDate > todayIso()) e.actualDate = 'La cosecha real no puede ser futura.'; setErrs(e); if (!Object.keys(e).length) m.mutate();
   };
   const n = Object.keys(errs).length; const bd = (k: string) => (errs[k] ? 'border-danger' : '');
@@ -214,12 +238,30 @@ export function NewHarvest() {
             <Field label="Lote" error={errs.lotId}><Select value={f.lotId} onChange={set('lotId')} className={bd('lotId')}><option value="">Selecciona un lote</option>{lots.data?.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</Select></Field>
             <div className="text-[12px] font-semibold">Cosecha esperada</div><div className="grid grid-cols-2 gap-3"><Field label="Fecha" error={errs.expectedDate}><Input type="date" value={f.expectedDate} onChange={set('expectedDate')} className={bd('expectedDate')} /></Field><Field label="Volumen (kg)" error={errs.expectedKg}><Input type="number" min={0} value={f.expectedKg} onChange={set('expectedKg')} className={bd('expectedKg')} /></Field></div>
             <div className="text-[12px] font-semibold">Cosecha real</div><div className="grid grid-cols-2 gap-3"><Field label="Fecha" error={errs.actualDate}><Input type="date" max={todayIso()} value={f.actualDate} onChange={set('actualDate')} className={bd('actualDate')} /></Field><Field label="Volumen (kg)" error={errs.actualKg}><Input type="number" min={0} value={f.actualKg} onChange={set('actualKg')} className={bd('actualKg')} /></Field></div>
-            {m.error && <ErrorBox error={m.error} />}
+            {(m.error || units.error) && <ErrorBox error={m.error ?? units.error} />}
             <div className="flex justify-center gap-3 pt-2"><Button disabled={m.isPending} onClick={go}>Guardar cosecha</Button><Button variant="secondary" onClick={() => nav('/productor/cosecha')}>Cancelar</Button></div>
           </div>
       </FormLayout>
     </div>
   );
+}
+
+export function PendingOfflineReports() {
+  usePageMeta('Registros pendientes', 'Autoreportes guardados en este equipo');
+  const {user,offline}=useAuth(); const qc=useQueryClient(); const toast=useToast();
+  const q=useQuery({queryKey:['pending-reports',user?.id],queryFn:()=>pendingReports(user!.id),enabled:!!user,networkMode:'always'});
+  const sync=useMutation({mutationFn:()=>syncProducerReports(user!.id),onSuccess:async result=>{
+    await q.refetch(); await qc.invalidateQueries();
+    toast(result.message ?? (result.pending ? `${result.sent} enviados; ${result.pending} siguen pendientes.` : `${result.sent} registros sincronizados.`));
+  }});
+  return <div className="space-y-4">
+    <Notice tone="info" title="Guardados solo en este equipo">Los registros pendientes aún no están en SIGAT. Al volver a tener conexión, inicia sesión con la misma cuenta y pulsa «Sincronizar». Cerrar sesión conserva esta cola en el navegador para esa misma cuenta; no borres los datos del navegador antes de enviarla.</Notice>
+    <div className="flex flex-wrap gap-2"><Link to="/productor/aplicaciones/nueva"><Button variant="secondary">Nueva aplicación</Button></Link><Link to="/productor/cosecha/registrar"><Button variant="secondary">Nueva cosecha</Button></Link><Button disabled={offline || !navigator.onLine || !q.data?.length || sync.isPending} onClick={()=>sync.mutate()}>Sincronizar pendientes</Button></div>
+    {q.error && <ErrorBox error={q.error} />}{sync.error && <ErrorBox error={sync.error} />}
+    <Card><h2 className="mb-3 text-[14px] font-semibold">Pendientes ({q.data?.length ?? 0})</h2>
+      {!q.data?.length ? <p className="text-[12px] text-ink-2">No hay registros pendientes para esta cuenta.</p> : <ul className="divide-y divide-line">{q.data.map(row=><li key={row.id} className="py-3 text-[12px]"><b>{row.kind==='aplicacion'?'Aplicación':'Cosecha'}</b> · lote {row.lotId} · guardado {fDateTime(row.capturedAt)}<div className="text-ink-2">Pendiente de enviar al servidor</div></li>)}</ul>}
+    </Card>
+  </div>;
 }
 
 /* ------------------------------------------------------------------ Historial */

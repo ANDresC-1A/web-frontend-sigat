@@ -14,11 +14,11 @@ import type { ReviewAction } from '@/data/models/types';
 export default function ReviewDetail() {
   const { id = '' } = useParams(); const q = useReview(id); const qc = useQueryClient(); const nav = useNavigate(); const toast = useToast();
   usePageMeta('Registro en revisión', `Revisiones · ${q.data?.trapCode ?? ''}`);
-  const [modal, setModal] = useState<null | 'confirmar' | 'corregir' | 'rechazar'>(null);
+  const [modal, setModal] = useState<null | 'confirmar' | 'corregir'>(null);
   const [captures, setCaptures] = useState(''); const [reason, setReason] = useState(''); const [formErr, setFormErr] = useState('');
   const m = useMutation({
     mutationFn: (a: ReviewAction) => services.reviews.resolve(id, a),
-    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ['reviews'] }); qc.invalidateQueries({ queryKey: ['review', id] }); qc.invalidateQueries({ queryKey: ['lots'] }); qc.invalidateQueries({ queryKey: ['history'] }); setModal(null); setReason('');
+    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ['coverage'] }); qc.invalidateQueries({ queryKey: ['reviews'] }); qc.invalidateQueries({ queryKey: ['review', id] }); qc.invalidateQueries({ queryKey: ['lots'] }); qc.invalidateQueries({ queryKey: ['history'] }); setModal(null); setReason('');
       toast(r.state === 'Confirmado' ? 'Visita aceptada: sus lecturas quedaron confirmadas.' : r.state === 'Corregido' ? `Corrección guardada (v${r.versions.length}).` : 'Lectura rechazada.'); nav('/agronomo/revisiones'); },
   });
   const close = () => { setModal(null); setFormErr(''); m.reset(); };
@@ -32,7 +32,6 @@ export default function ReviewDetail() {
         if (reason.trim().length < 10) return setFormErr('El motivo de la corrección es obligatorio (mínimo 10 caracteres).');
         setFormErr(''); m.mutate({ kind: 'corregir', captures: Number(captures), reason });
       };
-      const submitRej = () => { if (reason.trim().length < 10) return setFormErr('El motivo del rechazo es obligatorio (mínimo 10 caracteres).'); setFormErr(''); m.mutate({ kind: 'rechazar', reason }); };
       return (
         <div>
           <BackLink to="/agronomo/revisiones">Volver a Revisiones</BackLink>
@@ -62,12 +61,13 @@ export default function ReviewDetail() {
               </Card>
               <Card>
                 <CardTitle>Acciones de validación</CardTitle>
-                <p className="mb-3 text-[12px] text-ink-2">Aceptar revisa la <b>visita completa</b>: todas sus lecturas sin verificar quedan confirmadas. Corregir o rechazar afecta solo <b>esta lectura</b> y crea una versión nueva; la original se conserva. Cada acción queda en tu historial a tu nombre.</p>
+                <p className="mb-3 text-[12px] text-ink-2">Aceptar revisa la <b>visita completa</b>: todas sus lecturas sin verificar quedan confirmadas. Corregir afecta solo <b>esta lectura</b> y crea una versión nueva; la original se conserva. Cada acción queda en tu historial a tu nombre.</p>
                 <div className="grid grid-cols-3 gap-2">
                   <Button disabled={!open} variant="secondary" onClick={() => setModal('confirmar')}>Aceptar visita</Button>
                   <Button disabled={!open} variant="soft" onClick={() => { setCaptures(''); setModal('corregir'); }}>Corregir lectura</Button>
-                  <Button disabled={!open} variant="dangerSoft" onClick={() => setModal('rechazar')}>Rechazar lectura</Button>
+                  <Button disabled variant="dangerSoft" title="El servidor todavía no permite anular lecturas">Rechazar lectura</Button>
                 </div>
+                {open && <p className="mt-2 text-[12px] text-ink-2">El rechazo estará disponible cuando el servidor permita anular lecturas. Puedes corregir la captura o dejar la visita pendiente.</p>}
               </Card>
             </div>
           </div>
@@ -82,13 +82,6 @@ export default function ReviewDetail() {
               <Field label="Motivo de la corrección (obligatorio)"><Textarea rows={2} value={reason} onChange={e => setReason(e.target.value)} placeholder="Ej.: un espécimen se contó dos veces" /></Field>
               {(formErr || m.error) && <ErrorBox error={formErr ? new Error(formErr) : m.error} />}
               <Button block disabled={m.isPending} onClick={submitCorr}>Guardar corrección (v{(r.versions.length || 1) + 1})</Button><Button block variant="secondary" onClick={close}>Cancelar</Button>
-            </div>
-          </Modal>
-          <Modal open={modal === 'rechazar'} onClose={close} icon={<TriangleAlert size={20} />} title="Rechazar la lectura" subtitle="Se crea una versión anulada: la lectura deja de contar para el MTD. El original se conserva en el historial.">
-            <div className="space-y-3">
-              <Field label="Motivo del rechazo (obligatorio)"><Textarea rows={3} value={reason} onChange={e => setReason(e.target.value)} placeholder="Explica por qué se rechaza" autoFocus /></Field>
-              {(formErr || m.error) && <ErrorBox error={formErr ? new Error(formErr) : m.error} />}
-              <Button block variant="danger" disabled={m.isPending} onClick={submitRej}>Rechazar lectura</Button><Button block variant="secondary" onClick={close}>Cancelar</Button>
             </div>
           </Modal>
         </div>

@@ -62,10 +62,11 @@ function EditLot({ lot, onClose, onDone }: { lot: Lot; onClose: () => void; onDo
   return (
     <Modal open onClose={onClose} title="Editar información" subtitle={lot.name}>
       <div className="space-y-3">
-        <Field label="Propietario"><Input value={f.owner} onChange={e => setF({ ...f, owner: e.target.value })} /></Field>
-        <Field label="Cultivo"><Input value={f.crop} onChange={e => setF({ ...f, crop: e.target.value })} /></Field>
+        <p className="text-[12px] text-ink-2">Por ahora solo se puede actualizar el área. Los cambios de propietario, cultivo y estado requieren un servicio confirmado por el backend.</p>
+        <Field label="Propietario"><Input value={f.owner} disabled /></Field>
+        <Field label="Cultivo"><Input value={f.crop} disabled /></Field>
         <Field label="Área (ha)"><Input inputMode="decimal" value={f.areaHa} onChange={e => setF({ ...f, areaHa: e.target.value })} /></Field>
-        <Field label="Estado"><Select value={f.status} onChange={e => setF({ ...f, status: e.target.value })}>{[...new Set(['Vigilancia activa', 'Vigilancia suspendida', lot.status])].map(s => <option key={s}>{s}</option>)}</Select></Field>
+        <Field label="Estado"><Select value={f.status} disabled>{[...new Set(['Vigilancia activa', 'Vigilancia suspendida', lot.status])].map(s => <option key={s}>{s}</option>)}</Select></Field>
         {(err || m.error) && <ErrorBox error={err ? new Error(err) : m.error} />}
         <Button block disabled={m.isPending} onClick={() => { if (!(Number(f.areaHa.replace(',', '.')) > 0)) return setErr('El área debe ser mayor que 0.'); setErr(''); m.mutate(); }}>Guardar cambios</Button>
         <Button block variant="secondary" onClick={onClose}>Cancelar</Button>

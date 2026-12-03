@@ -5,6 +5,7 @@ import { services } from '@/data/services';
 import { ApiError } from '@/data/http/client';
 import { correoValido } from '@/core/utils/validaciones';
 import { env } from '@/config/env';
+import { useOnline } from '@/features/geography/connectivity';
 import ScannerPanel from './ScannerPanel';
 import AboutUs from '../AboutUs';
 import './login.css';
@@ -58,11 +59,13 @@ type HeadingRef = RefObject<HTMLHeadingElement | null>;
 /* ------------------------------------------------------------------ Iniciar sesión */
 function LoginForm({ headingRef, email, setEmail, onForgot }: { headingRef: HeadingRef; email: string; setEmail: (v: string) => void; onForgot: () => void }) {
   const { login } = useAuth(); const nav = useNavigate();
+  const online = useOnline();
   const [pass, setPass] = useState(''); const [show, setShow] = useState(false); const [remember, setRemember] = useState(false);
   const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!online) { setErr('Sin conexión. Para consultar mapas debes haber descargado una finca en este navegador durante las últimas 24 horas. Conéctate y vuelve a descargarla.'); return; }
     if (!email.trim() || !pass) { setErr('Escribe tu usuario o correo y tu contraseña.'); return; }
     setErr(''); setBusy(true);
     try {
@@ -80,6 +83,7 @@ function LoginForm({ headingRef, email, setEmail, onForgot }: { headingRef: Head
       <div className="sg-form__head">
         <h2 id="sg-login-title" ref={headingRef} tabIndex={-1} className="sg-form__title">Iniciar sesión</h2>
         <p className="sg-form__sub">Accede con tu usuario o correo electrónico y tu contraseña.</p>
+        {!online && <p role="status" className="sg-error">Sin conexión. Si tu descarga venció o se hizo en otro navegador, conéctate y descarga de nuevo la finca.</p>}
       </div>
 
       <div className="sg-field">

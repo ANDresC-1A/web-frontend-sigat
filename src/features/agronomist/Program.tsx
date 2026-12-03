@@ -5,7 +5,7 @@ import { Check } from 'lucide-react';
 import { Badge, Button, Card, CardTitle, ErrorBox, Field, Input, Modal, Select, useToast } from '@/core/ui';
 import { usePageMeta } from '@/app/pageMeta';
 import { services } from '@/data/services';
-import { addDaysIso, fDate, todayIso } from '@/core/utils/format';
+import { addDaysIso, todayIso } from '@/core/utils/format';
 import { Q } from '@/features/shared/Query';
 import type { InspectionProgram } from '@/data/models/types';
 
@@ -14,7 +14,7 @@ export default function Program() {
   const q = useQuery({ queryKey: ['program'], queryFn: () => services.program.get() }); const qc = useQueryClient(); const toast = useToast();
   const [form, setForm] = useState<InspectionProgram | null>(null); const [modal, setModal] = useState(false); const [since, setSince] = useState(() => addDaysIso(todayIso(), 1)); const [err, setErr] = useState('');
   useEffect(() => { if (q.data) setForm(q.data); }, [q.data]);
-  const save = useMutation({ mutationFn: () => services.program.saveNewVersion(form!, fDate(since)), onSuccess: () => { qc.invalidateQueries({ queryKey: ['program'] }); qc.invalidateQueries({ queryKey: ['audit'] }); setModal(false); toast('Programa guardado como nueva versión.'); } });
+  const save = useMutation({ mutationFn: () => services.program.saveNewVersion(form!, since), onSuccess: () => { qc.invalidateQueries({ queryKey: ['program'] }); qc.invalidateQueries({ queryKey: ['audit'] }); setModal(false); toast('Programa guardado como nueva versión.'); } });
   return (
     <Q q={q}>{prog => form && (
       <div className="space-y-4">
@@ -23,9 +23,10 @@ export default function Program() {
           <Card><CardTitle>Lectura y registro</CardTitle>
             <div className="space-y-3">
               <Field label="Período de lectura de trampas" hint="Manual ICA: 7 + 14 días (RF-002)"><Select value={form.readingPeriodDays} onChange={e => setForm({ ...form, readingPeriodDays: Number(e.target.value) })}>{[7, 14].map(d => <option key={d} value={d}>{d} días</option>)}</Select></Field>
-              <Field label="Ciclo de inspección"><Input value={form.inspectionCycle} placeholder="Sin definir" onChange={e => setForm({ ...form, inspectionCycle: e.target.value })} /></Field>
-              <Field label="Verificación al registrar"><Select value={form.verification} onChange={e => setForm({ ...form, verification: e.target.value })}><option>Advertencia, no bloquea</option><option>Bloquea el registro</option></Select></Field>
-              <Field label="Retícula (resolución)" hint="Por definir · más de 60 m"><Input value={form.resolution} placeholder="Por definir · más de 60 m" onChange={e => setForm({ ...form, resolution: e.target.value })} /></Field>
+              <Field label="Ciclo de inspección"><Input readOnly value={form.inspectionCycle} placeholder="Sin definir" onChange={e => setForm({ ...form, inspectionCycle: e.target.value })} /></Field>
+              <Field label="Verificación al registrar"><Select disabled value={form.verification} onChange={e => setForm({ ...form, verification: e.target.value })}><option>Advertencia, no bloquea</option><option>Bloquea el registro</option></Select></Field>
+              <Field label="Retícula (resolución)" hint="Por definir · más de 60 m"><Input readOnly value={form.resolution} placeholder="Por definir · más de 60 m" onChange={e => setForm({ ...form, resolution: e.target.value })} /></Field>
+              <Field label="Distancia mínima entre trampas (m)"><Input type="number" min={40} max={60} value={form.minTrapDistanceM ?? ''} onChange={e=>setForm({...form,minTrapDistanceM:Number(e.target.value)})}/></Field>
               <Field label="Proveedor de imagen"><Input value={form.imageProvider} placeholder="Sin definir" onChange={e => setForm({ ...form, imageProvider: e.target.value })} /></Field>
             </div></Card>
           <Card><CardTitle>Umbral y escenarios de trampeo</CardTitle>

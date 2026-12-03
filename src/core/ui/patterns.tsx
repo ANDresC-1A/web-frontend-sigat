@@ -74,7 +74,7 @@ export const Avatar = ({ initials, size = 56 }: { initials: string; size?: numbe
 
 /** Tarjeta de perfil: avatar, nombre, subtítulo y etiquetas a la derecha. */
 export function ProfileHeader({ initials, name, subtitle, badges }: { initials: string; name: string; subtitle: string; badges?: ReactNode }) {
-  return <Card className="flex items-center gap-4"><Avatar initials={initials} /><div className="flex-1"><div className="text-[17px] font-semibold">{name}</div><div className="text-[12px] text-ink-2">{subtitle}</div></div>{badges}</Card>;
+  return <Card className="flex flex-wrap items-center gap-4"><Avatar initials={initials} /><div className="min-w-[120px] flex-1"><div className="text-[17px] font-semibold">{name}</div><div className="text-[12px] text-ink-2">{subtitle}</div></div>{badges && <div className="flex flex-wrap gap-1">{badges}</div>}</Card>;
 }
 
 /** Estado vacío. */

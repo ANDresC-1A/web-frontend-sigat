@@ -27,3 +27,8 @@ dist-ssr
 .env
 .env.*
 !.env.example
+
+# Resultados locales, perfiles de navegador y compilaciones.
+build/
+work/
+docs/

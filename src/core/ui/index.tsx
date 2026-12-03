@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
+import { cloneElement, isValidElement, useEffect, useId, useMemo, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactElement, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 import clsx from 'clsx';
 import { X } from 'lucide-react';
 
@@ -54,10 +54,14 @@ export function Kpi({ label, value, note, tone, action }: { label: string; value
 /* ---------- Formularios ---------- */
 const field = 'h-10 w-full rounded-control border border-line-strong bg-white px-3 text-[13px] text-ink placeholder:text-ink-3 focus:border-brand focus:outline-none disabled:bg-surface';
 export function Field({ label, hint, error, required, children }: { label?: string; hint?: string; error?: string; required?: boolean; children: ReactNode }) {
+  const generatedId = useId();
+  const directControl = isValidElement(children) && (children.type === Input || children.type === Select || children.type === Textarea);
+  const control = directControl ? children as ReactElement<{ id?: string }> : null;
+  const controlId = control?.props.id ?? generatedId;
   return (
     <div className="block">
-      {label && <div className="mb-1 text-[12px] font-medium text-ink-2">{label}{required && ' *'}</div>}
-      {children}
+      {label && (control ? <label htmlFor={controlId} className="mb-1 block text-[12px] font-medium text-ink-2">{label}{required && ' *'}</label> : <div className="mb-1 text-[12px] font-medium text-ink-2">{label}{required && ' *'}</div>)}
+      {control ? cloneElement(control, { id: controlId }) : children}
       {hint && !error && <div className="mt-1 text-[11px] text-ink-3">{hint}</div>}
       {error && <div className="mt-1 text-[11px] text-danger" role="alert">{error}</div>}
     </div>
@@ -67,7 +71,7 @@ export const Input = ({ className, ...p }: InputHTMLAttributes<HTMLInputElement>
 export const Select = ({ className, children, ...p }: SelectHTMLAttributes<HTMLSelectElement>) => <select {...p} className={clsx(field, 'pr-8', className)}>{children}</select>;
 export const Textarea = ({ className, ...p }: TextareaHTMLAttributes<HTMLTextAreaElement>) => <textarea {...p} className={clsx(field, 'h-auto py-2', className)} />;
 export const FilterSelect = ({ label, value, onChange, options }: { label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[] }) => (
-  <Field label={label}><Select value={value} onChange={e => onChange(e.target.value)}>{options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</Select></Field>
+  <Field label={label}><Select aria-label={label} value={value} onChange={e => onChange(e.target.value)}>{options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</Select></Field>
 );
 
 /* ---------- Modal ---------- */
@@ -121,7 +125,7 @@ export function DataTable<T>({ rows, columns, rowKey, empty = 'No hay registros 
       </div>
       <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-[11px] text-ink-2">
         <span>Mostrando {pg.from}-{pg.to} de {pg.total} {noun}</span>
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <label className="flex items-center gap-2">Mostrar
             <select value={pg.size} onChange={e => pg.setSize(Number(e.target.value))} className="h-8 rounded-lg border border-line bg-white px-2 text-[12px]">{[5, 10, 25].map(n => <option key={n}>{n}</option>)}</select> registros por página</label>
           <span className="font-semibold">Página {pg.page} de {pg.pages}</span>
@@ -138,7 +142,7 @@ export function DataTable<T>({ rows, columns, rowKey, empty = 'No hay registros 
 /* ---------- Pestañas ---------- */
 export function Tabs<T extends string>({ value, onChange, items, variant = 'underline' }: { value: T; onChange: (v: T) => void; items: { value: T; label: string }[]; variant?: 'underline' | 'pill' }) {
   return (
-    <div role="tablist" className={clsx('flex gap-1', variant === 'underline' ? 'border-b border-line' : 'flex-wrap gap-2')}>
+    <div role="tablist" className={clsx('flex flex-wrap gap-1', variant === 'underline' ? 'border-b border-line' : 'gap-2')}>
       {items.map(i => (
         <button key={i.value} role="tab" aria-selected={value === i.value} onClick={() => onChange(i.value)}
           className={variant === 'pill'

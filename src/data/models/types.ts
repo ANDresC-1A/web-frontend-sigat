@@ -15,12 +15,13 @@ export interface SessionUser {
   farmLabel?: string; // productor: "Productora · <predio> · durazno"
 }
 
-export interface Farm { id: string; name: string; extensionHa: number | null; lotCount: number | null; code?: string | null; municipality?: string | null; department?: string | null; responsible?: string | null }
+export interface Farm { id: string; name: string; extensionHa: number | null; lotCount: number | null; code?: string | null; municipality?: string | null; department?: string | null; responsible?: string | null; producer?: string; active?: boolean }
 
 export type LotCoverage = 'completo' | 'parcial' | 'sin_visitar';
 export type TrappingScenario = 'Área infestada' | 'Supresión' | 'Erradicación' | 'Exclusión' | 'Sin revisar';
 
 export interface Lot {
+  indicatorsAvailable?: boolean;
   id: string;
   name: string;            // "Lote 2 · Centro"
   shortName: string;       // "Centro"
@@ -68,6 +69,7 @@ export interface LotControl {
 export type TrapStatus = 'Activa' | 'Inactiva' | 'En mantenimiento';
 export type TrapConfig = 'Correcta' | 'Revisar';
 export interface Trap {
+  serverId?: number; longitude?: number; latitude?: number;
   code: string; lotId: string; status: TrapStatus; lastReadingCaptures: number;
   observedAt: string; config: TrapConfig; sync: 'Sincronizada' | 'Revisar'; read: boolean;
   attractant?: string; type?: 'Jackson' | 'McPhail';
@@ -77,6 +79,7 @@ export interface Trap {
 export type ReviewState = 'Sin verificar' | 'Confirmado' | 'Corregido' | 'Rechazado' | 'Autoreporte';
 export type RecordType = 'Inspección' | 'Aplicación' | 'Cosecha' | 'Corrección';
 export interface FieldRecord {
+  read?: boolean;
   /** Visita (inspección) a la que pertenece la lectura: la BD acepta la revisión sobre la VISITA. */
   visitId?: string;
   id: string; observedAt: string; type: RecordType; detail: string; lotId: string | null; lotLabel: string;
@@ -96,20 +99,21 @@ export interface HistoryEntry { id: string; type: RecordType; at: string; user: 
 export type PlanningStatus = 'Pendiente' | 'Aceptada' | 'Rechazada' | 'Completada';
 export type PlanningKind = 'productor' | 'tecnico';
 export interface Planning {
+  originId?: string; results?: import('../planningAdapter').ApiPlanning['resultados_lote'];
   id: string; kind: PlanningKind; activity: string; date: string; dateEnd?: string; schedule?: string;
   recipientId: string; recipientName: string; recipientRole: 'productor' | 'técnico';
   createdById: string; createdByName: string; status: PlanningStatus;
   rejectionReason?: string; respondedAt?: string; lotIds: string[]; document?: { name: string; size: string }; observations?: string;
 }
-export interface NewPlanningInput { kind: PlanningKind; recipientId: string; date: string; dateEnd?: string; lotIds: string[]; activity?: string; documentName?: string; observations?: string; document?: File }
+export interface NewPlanningInput { originId?: string; kind: PlanningKind; recipientId: string; date: string; dateEnd?: string; lotIds: string[]; activity?: string; documentName?: string; observations?: string; document?: File }
 export interface Recipient { id: string; name: string; subtitle: string }
 
-export interface Application { id: string; lotId: string; lotLabel: string; at: string; product: string; dose: string; areaHa?: number; responsible?: string; note?: string }
-export interface Harvest { lotId: string; lotLabel: string; expectedDate?: string; expectedKg?: number; actualDate?: string; actualKg?: number; source: 'Autoreporte' }
+export interface Application { version?: number; registrationId?: string; doseValue?: number; doseUnitId?: number; areaUnitId?: number; id: string; lotId: string; lotLabel: string; at: string; product: string; dose: string; areaHa?: number; responsible?: string; note?: string }
+export interface Harvest { recordId?: string; version?: number; unit?: string; lotId: string; lotLabel: string; expectedDate?: string; expectedKg?: number; actualDate?: string; actualKg?: number; source: 'Autoreporte' }
 export interface TimelineItem { at: string; title: string; subtitle: string; badge: 'Inspección oficial' | 'Autoreporte' }
 
 export interface LotStatusSummary {
-  lot: Lot; situation: string; situationNote: string; mtd: number; mtdNote: string; concept: string; conceptNote: string;
+  lot: Lot; situation: string; situationNote: string; mtd: number | null; mtdNote: string; concept: string; conceptNote: string;
   stage: string; stageNote: string; lastApplication: string; lastApplicationNote: string; harvest: string; harvestNote: string;
   findings: string; findingsNote: string; timeline: TimelineItem[];
 }
@@ -147,13 +151,15 @@ export interface AdminOverview {
 }
 
 export interface InspectionProgram {
+  api?: import('../programAdapter').ApiProgram; minTrapDistanceM?:number;
   farm: string; version: number; since: string; readingPeriodDays: number; inspectionCycle: string; verification: string;
   resolution: string; imageProvider: string; scenarios: { name: string; from: string; to: string }[]; exportThreshold: string;
   history: string;
 }
-export interface TrapInput { code: string; type: 'Jackson' | 'McPhail'; lotId: string; status: TrapStatus; attractant: string; config: TrapConfig }
+export interface TrapInput { technicianId?:number; vigilanceId?:number; longitude?:number; latitude?:number; installedAt?:string; code: string; type: 'Jackson' | 'McPhail'; lotId: string; status: TrapStatus; attractant: string; config: TrapConfig }
 export interface LotInput { owner: string; crop: string; areaHa: number; status: string }
 export interface CatalogCard { id: string; title: string; summary: string; detail?: string; mode: 'Editable' | 'Solo lectura'; action: string }
+export interface CatalogItem { id: number | null; descripcion: string; codigo?: number | string | null; activo: boolean; atributos: Record<string, unknown> }
 export interface SummaryData { lot: Lot; control: LotControl; kpis: { label: string; value: string; note?: string }[]; stats: { label: string; value: string }[] }
 
 export interface AppNotification { id: string; title: string; body: string; at: string; read: boolean; to?: string }

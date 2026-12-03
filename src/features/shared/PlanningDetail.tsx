@@ -23,8 +23,8 @@ export default function PlanningDetail({ backTo, backLabel, title }: { backTo: s
   });
   return (
     <Q q={q}>{p => {
-      const isAgro = user?.role === 'AGRONOMO'; const canRespond = p.status === 'Pendiente' && p.recipientId === user?.id;
-      const who = isAgro ? ['Productor', p.recipientName] : ['Agrónomo', p.createdByName];
+      const isAgro = user?.role === 'AGRONOMO'; const canRespond = p.kind === 'productor' && p.status === 'Pendiente' && p.recipientId === user?.id;
+      const who = isAgro ? [p.kind === 'tecnico' ? 'Técnico' : 'Productor', p.recipientName] : ['Agrónomo', p.createdByName];
       return (
         <div className="mx-auto max-w-[620px]">
           <BackLink to={backTo}>{backLabel}</BackLink>
@@ -44,6 +44,7 @@ export default function PlanningDetail({ backTo, backLabel, title }: { backTo: s
             {p.lotIds.length > 0 && <div className="flex items-center justify-between"><dt className="font-semibold">Lotes</dt><dd className="text-ink-2">{p.lotIds.map(i => lots.data?.find(l => l.id === i)?.name).filter(Boolean).join(', ')}</dd></div>}
             <div className="flex items-center justify-between"><dt className="font-semibold">Estado</dt><dd><StateBadge s={p.status} /></dd></div>
           </dl>
+          {p.kind === 'tecnico' && p.results && <section className="mb-6"><h3 className="mb-3 text-[14px] font-bold">Resultados por lote</h3>{p.results.map(r => <div key={r.lote_id} className="rounded-lg border p-3 mb-2"><strong>{r.lote_codigo || `Lote ${r.lote_id}`}</strong><p>{r.plal_estado === 'ejecutada' ? 'Ejecutada' : r.plal_estado === 'no_ejecutada' ? 'No ejecutada' : 'Pendiente'}</p>{r.plal_observacion && <p>{r.plal_observacion}</p>}<p>{r.evidencias} evidencias · {r.visi_id ? 'Con visita asociada' : 'Sin visita asociada'}</p>{r.plal_trabajo_en && <p>Trabajo realizado: {fNumericTime(r.plal_trabajo_en)}</p>}{r.fuera_de_fecha && <p className="text-warning">Trabajo realizado fuera del período planificado.</p>}{r.plal_resuelta_en && <p>Resultado registrado: {fNumericTime(r.plal_resuelta_en)}</p>}</div>)}</section>}
           <h3 className="mb-2 text-[13px] font-bold">Documento de instrucciones</h3>
           {p.document ? (
             <div className="mb-5 flex items-center gap-3 rounded-[10px] border border-line bg-white p-3"><FileText className="text-info" size={26} /><div className="flex-1 text-[12px]"><div className="font-semibold text-ink-2">{p.document.name}</div><div className="text-[10px] text-ink-3">{p.document.size}</div></div>

@@ -7,6 +7,8 @@ import { AuthProvider } from '@/app/auth';
 import { AlertProvider } from '@/core/ui';
 import { ApiError } from '@/data/http/client';
 import './index.css';
+import { registerOfflineShell } from './app/offlineShell';
+void registerOfflineShell();
 
 /** Reintenta solo fallos de red o del servidor (5xx); los 4xx son definitivos. */
 // No se reintenta lo que no va a cambiar: errores del cliente (4xx) ni funciones aún no implementadas en el backend (501).

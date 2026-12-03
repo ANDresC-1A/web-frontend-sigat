@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Search, FileText } from 'lucide-react';
@@ -7,6 +7,8 @@ import { Button, Card, CardTitle, ErrorBox, Field, Input, Textarea, useAlerts } 
 import { BackLink } from '@/core/ui/PageHeader';
 import { usePageMeta } from '@/app/pageMeta';
 import { useLots } from '@/data/hooks';
+import { http } from '@/data/http/client';
+import type { AssignableLot } from './TechnicalAssignments';
 import { services } from '@/data/services';
 import { addDaysIso, fDate, todayIso } from '@/core/utils/format';
 import { Q } from '@/features/shared/Query';
@@ -44,13 +46,17 @@ function useCreate(onDone: () => void) {
 /** Nueva planeación para el productor (documento obligatorio; si no hay, observación de mínimo 10 caracteres). */
 export function NewPlanning() {
   const nav = useNavigate(); usePageMeta('Nueva planeación', 'Planeación'); const create = useCreate(() => nav('/agronomo/planeacion'));
-  const [rec, setRec] = useState(''); const [date, setDate] = useState(todayIso()); const [obs, setObs] = useState(''); const [docFile, setDocFile] = useState<File | null>(null); const [err, setErr] = useState('');
-  const file = useRef<HTMLInputElement>(null); const recipients = useRecipients('productor');
-  const doc = docFile?.name ?? null; const recName = recipients.data?.find(r => r.id === rec)?.name;
+  const [rec, setRec] = useState(''); const [date, setDate] = useState(todayIso()); const [obs, setObs] = useState(''); const [err, setErr] = useState('');
+  const [lotIds, setLotIds] = useState<string[]>([]); const [endDate, setEndDate] = useState('');
+  const available = useQuery({ queryKey: ['producer-plan-lots', rec], queryFn: () => http.get<AssignableLot[]>('/planificaciones/lotes-asignables', { destinatario: Number(rec) }), enabled: !!rec, retry: false });
+  const recipients = useRecipients('productor');
+  const recName = recipients.data?.find(r => r.id === rec)?.name;
   const save = () => {
     if (!rec) return setErr('Selecciona al productor.'); if (!date) return setErr('La fecha de asignación es obligatoria.');
-    if (!doc && obs.trim().length < 10) return setErr('Sube el documento de instrucciones o escribe una observación de mínimo 10 caracteres.');
-    setErr(''); create.mutate({ kind: 'productor', recipientId: rec, date, lotIds: [], documentName: doc ?? undefined, document: docFile ?? undefined, observations: obs.trim() || undefined, activity: 'Planeación para productor' });
+    if (obs.trim().length < 10) return setErr('Escribe una observación de mínimo 10 caracteres mientras no esté disponible la carga de documentos.');
+    if (!lotIds.length || lotIds.some(id => !available.data?.some(l => String(l.lote_id) === id))) return setErr('Selecciona lotes autorizados para este productor.');
+    if (endDate && endDate < date) return setErr('La fecha final no puede ser anterior al inicio.');
+    setErr(''); create.mutate({ kind: 'productor', recipientId: rec, date, dateEnd: endDate || undefined, lotIds, observations: obs.trim(), activity: 'Planeación para productor' });
   };
   return (
     <div>
@@ -59,19 +65,20 @@ export function NewPlanning() {
         <Card>
           <CardTitle>Datos de la planeación</CardTitle><p className="-mt-2 mb-4 text-[11px] text-ink-2">Los campos marcados con * son obligatorios.</p>
           <div className="space-y-4">
-            <Recipients kind="productor" label="Productor" value={rec} onChange={setRec} />
+            <Recipients kind="productor" label="Productor" value={rec} onChange={v => { setRec(v); setLotIds([]); }} />
             <Field label="Fecha de asignación" required><Input type="date" value={date} min={todayIso()} onChange={e => setDate(e.target.value)} className="w-52" /></Field>
-            <Field label="Documento de instrucciones" required>
-              <div className="flex items-center gap-3 rounded-[10px] border border-line p-3"><FileText className="text-info" size={22} /><span className="flex-1 text-[13px]">{doc ?? 'Ningún archivo seleccionado'}</span>
-                <Button variant="secondary" type="button" onClick={() => file.current?.click()}>{doc ? 'Cambiar archivo' : 'Subir archivo'}</Button>
-                <input ref={file} type="file" accept=".pdf,.doc,.docx" hidden onChange={e => { const f = e.target.files?.[0]; if (f) { if (f.size > 10 * 1024 * 1024) { setErr('El documento no puede superar 10 MB.'); return; } setErr(''); setDocFile(f); } }} /></div>
+            <Field label="Fecha final (opcional)"><Input type="date" aria-label="Fin de la planificación del productor" value={endDate} min={date} onChange={e => setEndDate(e.target.value)} /></Field>
+            <fieldset><legend>Lotes incluidos en la planificación</legend>{available.error && <ErrorBox error={available.error} />}{available.data?.map(l => <label className="geo-layer-choice" key={l.lote_id}><input type="checkbox" checked={lotIds.includes(String(l.lote_id))} onChange={e => setLotIds(v => e.target.checked ? [...v, String(l.lote_id)] : v.filter(id => id !== String(l.lote_id)))} />{l.pred_nombre} · {l.lote_codigo} · {l.lote_descripcion}</label>)}{!available.data?.length && <p>Selecciona el productor para consultar sus lotes autorizados.</p>}</fieldset>
+            <Field label="Documento de instrucciones" hint="La carga de archivos aún no está disponible en el servidor. Puedes crear la planeación con una observación de mínimo 10 caracteres.">
+              <div className="flex items-center gap-3 rounded-[10px] border border-line p-3"><FileText className="text-info" size={22} /><span className="flex-1 text-[13px]">Carga pendiente del servicio de archivos</span>
+                <Button variant="secondary" type="button" disabled title="El servicio de archivos aún no permite guardar documentos">Subir archivo</Button></div>
             </Field>
-            <Field label="Observaciones (opcional)" hint={!doc ? 'Sin documento, la observación es obligatoria (mínimo 10 caracteres).' : undefined}><Textarea rows={3} value={obs} onChange={e => setObs(e.target.value)} placeholder="Escribe aquí" /></Field>
+            <Field label="Observaciones" required hint="Mínimo 10 caracteres mientras no esté disponible la carga del documento."><Textarea rows={3} value={obs} onChange={e => setObs(e.target.value)} placeholder="Escribe aquí" /></Field>
           </div>
         </Card>
         <div className="space-y-3">
           <Card><CardTitle>Resumen de la planeación</CardTitle>
-            <dl className="space-y-3 text-[12px]">{[['Productor', recName ?? '—'], ['Fecha de asignación', date ? fDate(date) : '—'], ['Documento de instrucciones', doc ?? 'Sin documento'], ['Observaciones', obs || 'Sin observaciones']].map(([k, v]) => <div key={k}><dt className="text-[10px] text-ink-2">{k}</dt><dd className="font-semibold">{v}</dd></div>)}</dl>
+            <dl className="space-y-3 text-[12px]">{[['Productor', recName ?? '—'], ['Fecha de asignación', date ? fDate(date) : '—'], ['Documento de instrucciones', 'No disponible'], ['Observaciones', obs || 'Sin observaciones']].map(([k, v]) => <div key={k}><dt className="text-[10px] text-ink-2">{k}</dt><dd className="font-semibold">{v}</dd></div>)}</dl>
             <p className="mt-3 text-[10px] text-ink-3">La planeación se envía al productor, que puede aceptarla o rechazarla.</p></Card>
           {(err || create.error) && <ErrorBox error={err ? new Error(err) : create.error} />}
           <Button block disabled={create.isPending} onClick={save}>Guardar planeación</Button><Button block variant="secondary" onClick={() => nav('/agronomo/planeacion')}>Cancelar</Button>

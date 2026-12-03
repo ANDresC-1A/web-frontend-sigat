@@ -4,7 +4,7 @@
  */
 import type {
   SessionUser, Farm, Lot, LotControl, Trap, FieldRecord, ReviewAction, ActivityItem, HistoryEntry, Planning, NewPlanningInput, Recipient,
-  Application, Harvest, LotStatusSummary, AppNotification, ProducerCropLot, AppUser, NewUserInput, UpdateUserInput, UserFormOptions, DeletePreview, DeleteResult, AuditEntry, AdminOverview, InspectionProgram, TrapInput, LotInput, CatalogCard, TimelineItem,
+  Application, Harvest, LotStatusSummary, AppNotification, ProducerCropLot, AppUser, NewUserInput, UpdateUserInput, UserFormOptions, DeletePreview, DeleteResult, AuditEntry, AdminOverview, InspectionProgram, TrapInput, LotInput, CatalogCard, CatalogItem, TimelineItem,
 } from '../models/types';
 
 export interface AuthRepository {
@@ -51,7 +51,7 @@ export interface ProducerRepository {
   applications(): Promise<Application[]>;
   registerApplication(a: Omit<Application, 'id' | 'lotLabel'>): Promise<Application>;
   harvests(): Promise<Harvest[]>;
-  saveHarvest(h: { lotId: string; expectedDate?: string; expectedKg?: number; actualDate?: string; actualKg?: number }): Promise<Harvest>;
+  saveHarvest(h: { registrationId?: string; recordId?: string; version?: number; unitId?: number; lotId: string; expectedDate?: string; expectedKg?: number; actualDate?: string; actualKg?: number; capturedAt?: string }): Promise<Harvest>;
   history(): Promise<{ id: string; at: string; lotId: string; what: string; by: string; kind: 'Visitas del técnico' | 'Aplicaciones' | 'Cosecha'; origin: 'Inspección oficial' | 'Autoreporte' }[]>;
   timeline(): Promise<TimelineItem[]>;
 }
@@ -77,8 +77,8 @@ export interface ProgramRepository {
   get(): Promise<InspectionProgram>;
   saveNewVersion(p: InspectionProgram, since: string): Promise<InspectionProgram>;
   catalogs(): Promise<CatalogCard[]>;
-  catalogItems(id: string): Promise<string[]>;
-  saveCatalogItems(id: string, items: string[]): Promise<CatalogCard>;
+  catalogItems(id: string): Promise<CatalogItem[]>;
+  saveCatalogItems(id: string, items: CatalogItem[]): Promise<CatalogCard>;
 }
 
 export interface NotificationRepository {

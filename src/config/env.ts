@@ -13,4 +13,9 @@ export const env = {
   /** Versión visible en la interfaz; se inyecta desde package.json en `vite.config.ts`. */
   appVersion: __APP_VERSION__,
   isProd: import.meta.env.PROD,
+  /** Optional online basemap. Geometries remain usable with the local style. */
+  mapStyleUrl: import.meta.env.VITE_MAP_STYLE_URL || 'https://tiles.openfreemap.org/styles/liberty',
+  /** Enable only after the backend implements the documented atomic contract. */
+  offlineRegionUrl: import.meta.env.VITE_OFFLINE_REGION_URL || '',
+  geographyPublication: import.meta.env.VITE_GEO_PUBLICACION_HABILITADA !== 'false',
 } as const;

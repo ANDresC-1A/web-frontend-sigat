@@ -24,6 +24,17 @@ export class ApiError extends Error {
   }
 }
 
+export const CONNECTION_LOST_EVENT = 'sigat:connection-lost';
+export const CONNECTION_RETRY_EVENT = 'sigat:connection-retry';
+/** Una caída de red no equivale a una sesión rechazada por el servidor. */
+export function isConnectionFailure(error: unknown): error is ApiError {
+  return error instanceof ApiError && [0, 408, 502, 503, 504].includes(error.status)
+    && !['CONFIGURACION_API_INVALIDA', 'DESTINO_NO_AUTORIZADO'].includes(error.code ?? '');
+}
+function notifyConnectionLoss(error: ApiError) {
+  if (isConnectionFailure(error)) window.dispatchEvent(new Event(CONNECTION_LOST_EVENT));
+}
+
 /* ------------------------------------------------------------------ token de sesión */
 /**
  * El token de acceso vive SOLO en memoria (nunca en sessionStorage ni localStorage), para que un
@@ -66,19 +77,33 @@ let refreshing: Promise<boolean> | null = null;
 
 /** Renueva el token de acceso con la cookie de refresco. Una sola renovación a la vez. */
 function refreshSession(): Promise<boolean> {
+  if (configProblem) return Promise.resolve(false);
   refreshing ??= (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), env.apiTimeoutMs);
     try {
-      const res = await fetch(buildUrl(REFRESH_PATH), {
-        method: 'POST', credentials: 'include',
-        headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: '{}',
-      });
-      if (!res.ok) return false;
-      const data = (await res.json()) as { token?: string };
-      if (!data.token) return false;
+      let res: Response;
+      try {
+        res = await fetch(buildUrl(REFRESH_PATH), {
+          method: 'POST', credentials: 'include', signal: controller.signal,
+          headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: '{}',
+        });
+      } catch {
+        const error = new ApiError(errorMessage(controller.signal.aborted ? 408 : 0, null), controller.signal.aborted ? 408 : 0);
+        notifyConnectionLoss(error); throw error;
+      }
+      if ([401, 403].includes(res.status)) return false;
+      if (!res.ok) {
+        const error = new ApiError(errorMessage(res.status, null), res.status);
+        notifyConnectionLoss(error); throw error;
+      }
+      let data: { token?: string };
+      try { data = await res.json(); }
+      catch { throw new ApiError('El servidor no devolvió una sesión válida.', 500); }
+      if (!data.token) throw new ApiError('El servidor no devolvió una sesión válida.', 500);
       tokenStore.set(data.token);
       return true;
-    } catch { return false; }
-    finally { setTimeout(() => { refreshing = null; }, 0); }
+    } finally { clearTimeout(timer); setTimeout(() => { refreshing = null; }, 0); }
   })();
   return refreshing;
 }
@@ -146,7 +171,8 @@ async function request<T>(method: string, path: string, opts: RequestOptions = {
     res = await fetch(url, { method, headers, body, signal: timeout.signal, credentials: 'include' });
   } catch (e) {
     if (opts.signal?.aborted) throw e;
-    throw new ApiError(errorMessage(timeout.signal.aborted ? 408 : 0, null), timeout.signal.aborted ? 408 : 0);
+    const error = new ApiError(errorMessage(timeout.signal.aborted ? 408 : 0, null), timeout.signal.aborted ? 408 : 0);
+    notifyConnectionLoss(error); throw error;
   } finally {
     clearTimeout(timer);
     opts.signal?.removeEventListener('abort', onAbort);
@@ -164,7 +190,8 @@ async function request<T>(method: string, path: string, opts: RequestOptions = {
       tokenStore.clear();
       window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
     }
-    throw new ApiError(errorMessage(res.status, data), res.status, data);
+    const error = new ApiError(errorMessage(res.status, data), res.status, data);
+    notifyConnectionLoss(error); throw error;
   }
   return (text ? data : undefined) as T;
 }

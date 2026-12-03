@@ -1,27 +1,28 @@
+import { programFromApi,programRequest,type ApiProgram } from '../programAdapter';
+import { revisionFromApi,type ApiRevision } from '../reviewAdapter';
+import { farmSelectionOwner, selectedFarmId } from '../farmSelection';
+import { lotFromApi, trapFromApi, controlFromApi, statusFromApi, applicationFromApi, harvestFromApi, historyFromApi, observationAt, type ApiLot, type ApiTrap, type ApiSummary, type ApiApplication, type ApiHarvest, type ApiActivity } from '../domainAdapter';
 /**
  * Implementación HTTP de los contratos de `repositories/contracts.ts` contra `sigat-durazno-api`.
  * Las reglas de negocio (motivo ≥ 10 caracteres, paridad RN-005, versiones de corrección…)
  * las aplica el backend; las pantallas además validan antes de enviar.
  *
- * CONECTADOS al backend y la BD (traducción API → pantallas en este archivo):
- *   autenticación (`httpAuth`), usuarios (`httpAdmin.users/user/createUser/updateUser/deletePreview/
- *   deleteUser/setUserActive/assignPassword/userFormOptions`), avisos (`httpNotifications`),
- *   predio propio (`/yo/predios`), «datos al» (`/yo/inicio`) y catálogos de solo lectura.
- * PENDIENTES en el backend (responden 501 y las pantallas lo dicen): lotes, trampas, revisiones,
- *   planificación, productor, programa, panel, auditoría, cartografía y edición de catálogos. Las
- *   rutas y cuerpos ya siguen el contrato; al implementarse, escriba aquí la traducción de su
- *   respuesta (nombres de la BD en español) al tipo de `models/types.ts`, como hace `toSessionUser`.
+ * Los adaptadores traducen los campos de la API y recorren su paginación.
+ * Los indicadores sin definición oficial permanecen sin dato; no se calculan reglas MTD en React.
+ * La edición de catálogos y los archivos dependen de sus módulos del backend.
  */
 import type {
   AuthRepository, LotRepository, ReviewRepository, PlanningRepository, ProducerRepository, AdminRepository, ProgramRepository, NotificationRepository,
 } from '../repositories/contracts';
 import type {
-  SessionUser, Role, UserRole, NewUserInput, UpdateUserInput, Farm, Lot, LotControl, Trap, FieldRecord, ActivityItem, HistoryEntry, Planning, Recipient, Application, Harvest, LotStatusSummary,
-  AppNotification, ProducerCropLot, AppUser, Option, DeletePreview, DeleteResult, AuditEntry, AdminOverview, InspectionProgram, CatalogCard, TimelineItem,
+  SessionUser, Role, UserRole, NewUserInput, UpdateUserInput, Farm,
+  AppNotification, AppUser, Option, DeletePreview, DeleteResult, AuditEntry, CatalogCard, CatalogItem,
 } from '../models/types';
 import { env } from '@/config/env';
 import { http, tokenStore, deviceStore, ApiError } from './client';
 import { API } from './endpoints';
+import { planningFromApi, planningRequest, type ApiPlanning } from '../planningAdapter';
+import { geographyRepository } from '../geographyRepository';
 
 type ProducerHistoryRow = Awaited<ReturnType<ProducerRepository['history']>>[number];
 
@@ -52,6 +53,7 @@ const ROLES: Record<ApiUsuarioSesion['rol'], { role: Role; label: string } | nul
 export function toSessionUser(u: ApiUsuarioSesion): SessionUser {
   const r = ROLES[u.rol];
   if (!r) throw new ApiError('Este rol no tiene acceso a la versión web. Usa la aplicación móvil.', 403);
+  farmSelectionOwner(String(u.id));
   return {
     id: String(u.id),
     name: u.nombre,
@@ -108,10 +110,11 @@ async function todas<T>(path: string, query: Record<string, string | number | bo
   for (let i = 0; i < 50; i++) {
     const r = await http.get<ApiPagina<T>>(path, { ...query, cursor });
     out.push(...(r?.items ?? []));
-    if (!r?.siguiente) break;
+    if (!r?.siguiente) return out;
+    if(r.siguiente===cursor) throw new Error('El servidor repitió el cursor de paginación.');
     cursor = r.siguiente;
   }
-  return out;
+  throw new Error('La consulta supera el máximo de páginas permitido. Acota los filtros.');
 }
 
 /* ------------------------------------------------------------------ predio */
@@ -124,70 +127,110 @@ export const toFarm = (p: ApiPredioAccesible): Farm => ({ id: String(p.pred_id),
 async function currentFarm(): Promise<Farm> {
   const farms = await http.get<ApiPredioAccesible[]>(API.farm);
   if (!farms?.length) throw new ApiError('No tienes predios asignados. Pide al administrador que te asigne uno.', 404);
-  return toFarm(farms[0]);
+  return toFarm(farms.find(f=>String(f.pred_id)===selectedFarmId()) ?? farms[0]);
 }
 
 /* ------------------------------------------------------------------ lotes y trampas */
 export const httpLots: LotRepository = {
   farm: currentFarm,
-  list: () => http.get<Lot[]>(API.lots),
-  get: id => http.get<Lot>(API.lot(id)),
-  control: id => http.get<LotControl>(API.lotControl(id)),
-  traps: lotId => http.get<Trap[]>(API.traps, { lote_id: lotId }),
-  recentActivity: lotId => http.get<ActivityItem[]>(API.lotActivity(lotId)),
-  history: lotId => http.get<HistoryEntry[]>(API.lotHistory(lotId)),
-  createTrap: input => http.post<Trap>(API.traps, { ...input, code: input.code.trim() }),
-  async updateTrap(code, input) {
-    const t = await http.get<{ tram_id: number }>(API.trapByCode(code));
-    return http.patch<Trap>(API.trap(String(t.tram_id)), input);
+  list: async () => (await http.get<ApiLot[]>(API.lots, { incluir: 'indicadores',pred_id:(await currentFarm()).id })).map(lotFromApi),
+  get: async id => lotFromApi(await http.get<ApiLot>(API.lot(id))),
+  control: async id => controlFromApi(await http.get<ApiSummary>(API.lotControl(id))),
+  traps: async lotId => (await http.get<ApiTrap[]>(API.traps, { lote_id: lotId })).map(trapFromApi),
+  recentActivity: async lotId => (await http.get<{tipo:string;texto:string;t:string}[]>(API.lotActivity(lotId))).map(r=>({kind:({sincronizacion:'sync',visita:'visit',lectura:'reading',aplicacion:'application'} as const)[r.tipo as 'visita'] ?? 'visit',text:r.texto,at:r.t})),
+  history: async lotId => (await todas<ApiActivity>(API.lotHistory(lotId))).map(historyFromApi),
+  async createTrap(input) {
+    const [types,attrs]=await Promise.all([http.get<ApiItemCatalogo[]>('/catalogos/tipo_trampa'),http.get<ApiItemCatalogo[]>('/catalogos/atrayente')]);
+    const type=types.find(t=>t.descripcion===input.type); const attr=attrs.find(t=>t.descripcion===input.attractant);
+    if(!type || !attr || !input.technicianId || !input.vigilanceId || input.longitude==null || input.latitude==null) throw new Error('Completa catálogos, responsable y ubicación.');
+    const created=await http.post<ApiTrap>(API.traps,{tram_codigo:input.code.trim(),tipt_id:type.id,atra_id:attr.id,ubicacion:{lote_id:Number(input.lotId),ubic_fecha:input.installedAt,vigi_id:input.vigilanceId,tecn_id:input.technicianId,ubic_long:input.longitude,ubic_lat:input.latitude}});
+    return trapFromApi(created);
   },
-  updateLot: (id, input) => http.patch<Lot>(API.lot(id), input),
+  async updateTrap(code, input) {
+    const found=await http.get<{trampa:ApiTrap|null}>(API.trapByCode(code));
+    if(!found.trampa) throw new Error('La trampa no tiene una ubicación vigente.');
+    const [attrs,states]=await Promise.all([http.get<ApiItemCatalogo[]>('/catalogos/atrayente'),http.get<ApiItemCatalogo[]>('/catalogos/estado_registro')]);
+    const attr=attrs.find(t=>t.descripcion===input.attractant);
+    const state=states.find(t=>t.descripcion===(input.status==='Activa'?'activo':input.status==='Inactiva'?'inactivo':'en mantenimiento'));
+    if(!attr || !state || !input.technicianId) throw new Error('Selecciona atrayente, estado válido y técnico responsable.');
+    return trapFromApi(await http.patch<ApiTrap>(API.trap(String(found.trampa.tram_id)),{atra_id:attr.id,esta_id:state.id,tecn_id_estado:input.technicianId}));
+  },
+  updateLot: async (id, input) => lotFromApi(await http.patch<ApiLot>(API.lot(id), { lote_area: input.areaHa })),
 };
 
 /* ------------------------------------------------------------------ revisiones */
 export const httpReviews: ReviewRepository = {
-  list: () => http.get<FieldRecord[]>(API.reviews),
-  get: id => http.get<FieldRecord>(API.review(id)),
-  async resolve(id, action) {
-    if (action.kind === 'confirmar') {
-      const record = await http.get<FieldRecord>(API.review(id));
-      await http.post(API.visitAcceptance(record.visitId ?? id));
-    } else if (action.kind === 'corregir') {
-      await http.post(API.readingCorrections(id), { lect_especimenes: action.captures, motivo: action.reason.trim() });
-    } else {
-      await http.post(API.readingCancellations(id), { motivo: action.reason.trim() });
+  async list() {
+    const rows=await todas<{visi_id:string}>(API.reviews);
+    return (await Promise.all(rows.map(v=>http.get<ApiRevision>(API.review(v.visi_id))))).flatMap(revisionFromApi);
+  },
+  async get(id) {
+    const [visit,reading]=id.split('~'); const rows=revisionFromApi(await http.get<ApiRevision>(API.review(visit)));
+    const record=reading?rows.find(r=>r.id===id):rows[0];
+    if(!record) throw new Error('No se encontró la lectura en esta visita.');
+    return record;
+  },
+  async resolve(id,action) {
+    const [visit,reading]=id.split('~');
+    if(action.kind==='confirmar') await http.post(API.visitAcceptance(visit));
+    else {
+      if(!reading) throw new Error('Selecciona una lectura antes de corregir o rechazar.');
+      if(action.kind==='corregir') await http.post(API.readingCorrections(reading),{lect_especimenes:action.captures,motivo:action.reason.trim()});
+      else await http.post(API.readingCancellations(reading),{motivo:action.reason.trim()});
     }
-    return http.get<FieldRecord>(API.review(id));
+    return httpReviews.get(id);
   },
 };
 
 /* ------------------------------------------------------------------ planeación */
 export const httpPlanning: PlanningRepository = {
-  list: () => http.get<Planning[]>(API.plannings),
-  get: id => http.get<Planning>(API.planning(id)),
-  recipients: kind => http.get<Recipient[]>(API.planningRecipients, { tipo: kind }),
-  create(input) {
+  list: async () => (await todas<ApiPlanning>(API.plannings)).map(planningFromApi),
+  get: async id => planningFromApi(await http.get<ApiPlanning>(API.planning(id))),
+  recipients: async kind => (await http.get<{ usua_id: number; nombre: string; subtitulo: string }[]>(API.planningRecipients, { tipo: kind })).map(v => ({ id: String(v.usua_id), name: v.nombre, subtitle: v.subtitulo })),
+  async create(input) {
     // PENDIENTE (al implementar planificación en el backend): el documento se sube primero por
     // POST /archivos (URL firmada) y se envía su `arch_id` como `arch_id_documento`.
-    const { document, ...data } = input;
+    const { document } = input;
     if (document) throw new ApiError('La subida del documento de instrucciones aún no está disponible.', 501);
-    return http.post<Planning>(API.plannings, data);
+    return planningFromApi(await http.post<ApiPlanning>(API.plannings, planningRequest(input)));
   },
-  respond: (id, decision, reason) => decision === 'Aceptada'
-    ? http.post<Planning>(API.planningAccept(id), { observacion: reason?.trim() || undefined })
-    : http.post<Planning>(API.planningReject(id), { motivo: reason?.trim() ?? '' }),
+  respond: async (id, decision, reason) => planningFromApi(decision === 'Aceptada'
+    ? await http.post<ApiPlanning>(API.planningAccept(id), { observacion: reason?.trim() || undefined })
+    : await http.post<ApiPlanning>(API.planningReject(id), { motivo: reason?.trim() ?? '' })),
 };
 
 /* ------------------------------------------------------------------ productor */
 export const httpProducer: ProducerRepository = {
-  cropLots: () => http.get<ProducerCropLot[]>(API.producer.lots),
-  lotStatus: lotId => http.get<LotStatusSummary>(API.producer.lotStatus(lotId)),
-  applications: () => http.get<Application[]>(API.producer.applications),
-  registerApplication: a => http.post<Application>(API.producer.applications, a),
-  harvests: () => http.get<Harvest[]>(API.producer.harvests),
-  saveHarvest: h => http.post<Harvest>(API.producer.harvests, h),
-  history: () => http.get<ProducerHistoryRow[]>(API.producer.history),
-  timeline: () => http.get<TimelineItem[]>(API.producer.history),
+  async cropLots() {
+    // El resumen por lote funciona sin decidir el indicador agregado lotes_revisados.
+    const lots=await httpLots.list();
+    return Promise.all(lots.map(async lot=>{
+      const s=await http.get<ApiSummary>(API.lotControl(lot.id));
+      return {lot:{...lot,lastVisit:s.ultima_visita,scenario:s.escenario ?? lot.scenario},mtd:s.mtd==null?null:Number(s.mtd),
+        trapRange:lot.trapCodes.filter(Boolean).join(' a ') || `${lot.trapsTotal} trampas`,lastVisit:s.ultima_visita?.slice(0,10) ?? 'Sin visitas',
+        lastApplication:s.ultima_aplicacion?.slice(0,10) ?? 'Sin registro',expectedHarvest:s.cosecha_esperada ?? 'Sin registro'};
+    }));
+  },
+  async lotStatus(id) { const [s,l]=await Promise.all([http.get<ApiSummary>(API.lotControl(id)),httpLots.get(id)]); return statusFromApi(s,l); },
+  applications: async () => (await todas<ApiApplication>(API.producer.applications)).filter(a=>!a.anulada).map(applicationFromApi),
+  async registerApplication(a) {
+    if (!a.registrationId || !a.doseUnitId || !a.areaUnitId || !(a.doseValue!>0)) throw new Error('Completa la dosis y las unidades de catálogo.');
+    return applicationFromApi(await http.post<ApiApplication>(API.producer.applications, {
+      apli_registro_id:a.registrationId,lote_id:Number(a.lotId),apli_producto_texto:a.product,
+      apli_dosis:a.doseValue,apli_dosis_uni_id:a.doseUnitId,apli_area_tratada:a.areaHa,apli_area_uni_id:a.areaUnitId,
+      apli_responsable_nombre:a.responsible,apli_observaciones:a.note ?? null,t_observacion:observationAt(a.at.slice(0,10))
+    }));
+  },
+  harvests: async () => (await todas<ApiHarvest>(API.producer.harvests)).filter(h=>!h.anulada).map(harvestFromApi),
+  async saveHarvest(h) {
+    if (!h.expectedDate || h.expectedKg==null || !h.unitId) throw new Error('Indica la cosecha esperada y su unidad.');
+    const values={cose_fecha_esperada:h.expectedDate,cose_volumen_esperado:h.expectedKg,cose_fecha_real:h.actualDate ?? null,cose_volumen_real:h.actualKg ?? null,cose_volumen_uni_id:h.unitId};
+    if(h.recordId) return harvestFromApi(await http.post<ApiHarvest>(API.producer.harvestVersions(h.recordId),{accion:'corregir',version_esperada:h.version,cambios:values,motivo:'Actualización de cosecha por el productor'}));
+    return harvestFromApi(await http.post<ApiHarvest>(API.producer.harvests,{...values,cose_registro_id:h.registrationId,lote_id:Number(h.lotId),t_observacion:h.capturedAt ?? new Date().toISOString()}));
+  },
+  history: async () => (await todas<ApiActivity>(API.producer.history)).map(r=>({id:r.registro_id,at:r.t_observacion,lotId:String(r.lote_id),what:[r.titulo,r.detalle].filter(Boolean).join(' · '),by:r.autor,
+    kind:r.tipo==='aplicacion'?'Aplicaciones':r.tipo==='cosecha'?'Cosecha':'Visitas del técnico',origin:r.linaje==='autorreporte'?'Autoreporte':'Inspección oficial'} as ProducerHistoryRow)),
+  timeline: async () => (await todas<ApiActivity>(API.producer.history)).map(r=>({at:r.t_observacion,title:r.titulo,subtitle:r.detalle ?? '',badge:r.linaje==='autorreporte'?'Autoreporte':'Inspección oficial'})),
 };
 
 /* ------------------------------------------------------------------ administración: usuarios */
@@ -250,11 +293,14 @@ export function toActualizacionUsuario(i: UpdateUserInput) {
   return c;
 }
 
-interface ApiItemCatalogo { id: number; descripcion: string; codigo?: string | number | null; activo?: boolean }
+interface ApiItemCatalogo { id: number; descripcion: string; codigo?: string | number | null; activo?: boolean; atributos?: Record<string, unknown> }
 interface ApiMunicipio { muni_id: number; muni_descripcion: string; muni_codigo: string | null; divipola?: string | null; depa_id: number }
 
 export const httpAdmin: AdminRepository = {
-  overview: () => http.get<AdminOverview>(API.admin.overview),
+  async overview() {
+    const o=await http.get<{usuarios_activos:number;roles:number;trampas:number;predios:number;sistema:{etiqueta:string;valor:string;tono:'ok'|'warn'}[];recientes:{resumen:string;bita_t_registro:string}[];pendientes:{titulo:string;nota:string;destacado:boolean}[]}>(API.admin.overview);
+    return {activeUsers:o.usuarios_activos,roles:o.roles,traps:o.trampas,farms:o.predios,system:o.sistema.map(s=>({label:s.etiqueta,value:s.valor,tone:s.tono})),recent:o.recientes.map(s=>({text:s.resumen,meta:s.bita_t_registro})),pending:o.pendientes.map(s=>({title:s.titulo,note:s.nota,highlight:s.destacado}))};
+  },
   users: async () => (await todas<ApiUsuarioAdmin>(API.users)).map(toAppUser),
   user: async id => toAppUser(await http.get<ApiUsuarioAdmin>(API.user(id))),
   async userFormOptions() {
@@ -280,15 +326,15 @@ export const httpAdmin: AdminRepository = {
   assignPassword: async (id, newPassword) => {
     await http.post(API.userPasswordReset(id), { nueva_contrasena: newPassword, exigir_cambio: true });
   },
-  audit: () => http.get<AuditEntry[]>(API.admin.audit),
-  farms: () => http.get<Farm[]>(API.farms),
-  updateFarm: f => http.patch<Farm>(API.farmById(f.id), f),
+  audit: async () => (await todas<{bita_t_registro:string;usuario:string|null;resumen:string;bita_tabla:string;categoria:AuditEntry['type']}>(API.admin.audit)).map(a=>({at:a.bita_t_registro,user:a.usuario ?? 'Sistema',action:a.resumen,entity:a.bita_tabla,type:a.categoria})),
+  farms: () => geographyRepository.farms(),
+  updateFarm: f => geographyRepository.updateFarm(f),
 };
 
 /* ------------------------------------------------------------------ programa y catálogos */
 export const httpProgram: ProgramRepository = {
-  get: async () => http.get<InspectionProgram>(API.program((await currentFarm()).id)),
-  saveNewVersion: async (p, since) => http.post<InspectionProgram>(API.programVersions((await currentFarm()).id), { ...p, vigente_desde: since }),
+  get: async () => {const farm=await currentFarm();return programFromApi(await http.get<ApiProgram>(API.program(farm.id)),farm.name);},
+  saveNewVersion: async (p,since) => {const farm=await currentFarm();return programFromApi(await http.post<ApiProgram>(API.programVersions(farm.id),programRequest(p,since)),farm.name);},
   async catalogs() {
     const r = await http.get<{ codigo: string; titulo: string; editable: boolean; total_items: number; resumen: string }[]>(API.catalogs);
     return r.map((c): CatalogCard => ({
@@ -296,8 +342,11 @@ export const httpProgram: ProgramRepository = {
       mode: c.editable ? 'Editable' : 'Solo lectura', action: c.editable ? 'Editar' : 'Ver',
     }));
   },
-  catalogItems: async id => (await http.get<ApiItemCatalogo[]>(API.catalogItems(id))).map(x => x.descripcion),
-  saveCatalogItems: (id, items) => http.put<CatalogCard>(API.catalogItems(id), { items: items.map(x => x.trim()).filter(Boolean) }),
+  catalogItems: async id => (await http.get<ApiItemCatalogo[]>(API.catalogItems(id), { incluir_inactivos: true })).map((x): CatalogItem => ({ id: x.id, descripcion: x.descripcion, codigo: x.codigo, activo: x.activo ?? true, atributos: x.atributos ?? {} })),
+  saveCatalogItems: async (id, items) => {
+    const r=await http.put<{codigo:string;titulo:string;editable:boolean;total_items:number;resumen:string}>(API.catalogItems(id), { items: items.map(x => ({...x, descripcion:x.descripcion.trim()})) });
+    return {id:r.codigo,title:r.titulo,summary:r.resumen,detail:`${r.total_items} elementos`,mode:r.editable?'Editable':'Solo lectura',action:r.editable?'Editar':'Ver'};
+  },
 };
 
 /* ------------------------------------------------------------------ notificaciones */
