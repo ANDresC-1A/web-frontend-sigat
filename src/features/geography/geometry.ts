@@ -3,10 +3,11 @@ import booleanValid from '@turf/boolean-valid';
 import booleanWithin from '@turf/boolean-within';
 import kinks from '@turf/kinks';
 import type { Feature, Geometry, Position } from 'geojson';
+import { pointDistanceMeters, polygonsOverlap } from './spatial';
 import { KINDS, LABELS, clone, emptyCollection, uid, type Collection, type Element, type Kind, type MapPayload, type Shape } from './types';
 
 export const LIMITS = { bytes: 5 * 1024 * 1024, features: 500, vertices: 20_000 } as const;
-export interface Issue { id: string; message: string; level: 'error' | 'warning' }
+export interface Issue { id: string; message: string; level: 'error' | 'warning'; relatedIds?: string[] }
 
 export function positions(geometry: Shape): Position[] {
   switch (geometry.type) {
@@ -99,6 +100,25 @@ export function validateCollection(collection: Collection): Issue[] {
         catch { add('No se pudo comprobar la ubicación en el lote.', 'warning'); }
       }
     }
+  }
+  const lots = collection.features.filter(f => f.properties.kind === 'lote');
+  for (let i = 0; i < lots.length; i++) for (let j = i + 1; j < lots.length; j++) {
+    try {
+      if (polygonsOverlap(lots[i].geometry, lots[j].geometry)) {
+        issues.push({ id: lots[i].id, relatedIds: [lots[j].id], level: 'error', message: `Los lotes «${lots[i].properties.name}» y «${lots[j].properties.name}» se sobreponen. Ajusta sus límites.` });
+      }
+    } catch { issues.push({ id: lots[i].id, level: 'warning', message: 'No se pudo comprobar el solape entre lotes.' }); }
+  }
+  const points = collection.features.filter(f => f.properties.kind === 'trampa' || f.properties.kind === 'entrada');
+  for (let i = 0; i < points.length; i++) for (let j = i + 1; j < points.length; j++) {
+    const a = points[i]; const b = points[j];
+    if (a.properties.kind !== b.properties.kind) continue;
+    if (a.geometry.type !== 'Point' || b.geometry.type !== 'Point') continue;
+    try {
+      if (pointDistanceMeters(a.geometry.coordinates, b.geometry.coordinates) < 1) {
+        issues.push({ id: b.id, relatedIds: [a.id], level: 'error', message: `Hay dos ${LABELS[b.properties.kind].toLowerCase()} en el mismo punto («${a.properties.name}» y «${b.properties.name}»). Sepáralas.` });
+      }
+    } catch { issues.push({ id: b.id, level: 'warning', message: 'No se pudo comprobar la separación entre puntos.' }); }
   }
   return issues;
 }
