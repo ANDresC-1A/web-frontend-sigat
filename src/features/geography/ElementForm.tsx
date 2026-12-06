@@ -6,10 +6,10 @@ import { addVertex, areaHa, changeVertex, vertexPaths } from './geometry';
 import { LABELS, type Attributes, type Collection, type Element, type Shape } from './types';
 
 interface Props {
-  element: Element; collection: Collection; editing: boolean;
+  element: Element; collection: Collection; editing: boolean; error?: string;
   onChange(attributes: Attributes): void; onGeometry(geometry: Shape): void; onEdit(): void; onDelete(): void; onFocus(): void;
 }
-export function ElementForm({ element: f, collection, editing, onChange, onGeometry, onEdit, onDelete, onFocus }: Props) {
+export function ElementForm({ element: f, collection, editing, error, onChange, onGeometry, onEdit, onDelete, onFocus }: Props) {
   const p = f.properties;
   const set = (name: keyof Attributes, value: string) => onChange({ ...p, [name]: value });
   const hectares = areaHa(f);
@@ -26,6 +26,7 @@ export function ElementForm({ element: f, collection, editing, onChange, onGeome
   }}><option value="">Seleccionar</option>{p[name] && !options?.some(o => o.id === p[name]) && <option value={String(p[name])}>{String(p[`${name}Label`] ?? 'Referencia guardada')}</option>}{options?.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}</Select></Field>;
   return <div className="geo-attributes">
     <div className="geo-panel-heading"><div><span className="geo-eyebrow">Elemento seleccionado</span><h3>{LABELS[p.kind]}</h3></div><button className="geo-text-button" onClick={onFocus}>Encuadrar</button></div>
+    {error && <p className="geo-error" role="alert">{error}</p>}
     <Field label="Nombre"><Input aria-label="Nombre del elemento" maxLength={150} value={p.name} onChange={e => set('name', e.target.value)} /></Field>
     <Field label={p.kind === 'trampa' ? 'Código ICA' : 'Código'}><Input aria-label="Código del elemento" maxLength={50} value={p.code ?? ''} placeholder={p.kind === 'trampa' ? '54518-A-001' : 'Opcional'} onChange={e => set('code', e.target.value)} /></Field>
     {p.kind === 'predio' && <>

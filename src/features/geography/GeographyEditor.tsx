@@ -3,7 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useBlocker } from 'react-router-dom';
 import { ArrowLeft, Check, Download, Footprints, Layers, LocateFixed, MousePointer2, Plus, Redo2, Save, Undo2, Upload, X } from 'lucide-react';
 import { Badge, Button, Field, Input, Modal, Select } from '@/core/ui';
-import { geographyRepository, publicationRequest } from '@/data/geographyRepository';
+import { geographyRepository, publicationRequest, type PublicationRequest } from '@/data/geographyRepository';
+import { isConnectionFailure } from '@/data/http/client';
+import { enqueue } from '@/data/syncQueue';
 import { env } from '@/config/env';
 import { ElementForm } from './ElementForm';
 import { GeographicMap, type MapActions } from './GeographicMap';
@@ -63,6 +65,7 @@ export function GeographyEditor({ initial, onClose, onSaved }: { initial: Draft;
   const selected = draft.collection.features.find(f => f.id === selectedId);
   const issues = useMemo(() => validateCollection(draft.collection), [draft.collection]);
   const errors = issues.filter(i => i.level === 'error');
+  const selectedError = selected ? issues.find(i => i.level === 'error' && (i.id === selected.id || i.relatedIds?.includes(selected.id)))?.message : undefined;
   const acceptedGps = draft.gpsPoints.filter(p => p.accepted);
   const segmentCount = new Set(acceptedGps.map(p => p.segment)).size;
   const updatePoints = useCallback((gpsPoints: Draft['gpsPoints']) => setDraft(d => ({ ...d, gpsPoints, updatedAt: new Date().toISOString() })), []);
@@ -191,16 +194,26 @@ export function GeographyEditor({ initial, onClose, onSaved }: { initial: Draft;
     } catch (e) { setMessage((e as Error).message); }
     finally { setWorking(false); }
   };
+  const publicationPayload = async (): Promise<PublicationRequest> => {
+    const payload = publicationRequest(draft);
+    // Deterministic operation identifier: retries of this same revision keep the same key.
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(payload)));
+    const hex = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+    payload.operacion_id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+    return payload;
+  };
+  const enqueuePublication = async (payload: PublicationRequest, offlineMessage: string) => {
+    await enqueue({ id: payload.operacion_id, ownerId: draft.ownerId, farmId: draft.farmId, kind: 'publicacion-finca', payload });
+    setMessage(offlineMessage);
+    setReview(false);
+  };
   const publish = async () => {
     if (!canPublish || draft.source === 'demo' || errors.length || gps.state !== 'idle') return;
     setWorking(true);
+    let payload: PublicationRequest | undefined;
     try {
       await persist(draft);
-      const payload = publicationRequest(draft);
-      // Deterministic operation identifier: retries of this same revision keep the same key.
-      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(payload)));
-      const hex = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
-      payload.operacion_id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      payload = await publicationPayload();
       const result = await geographyRepository.publish(payload);
       if (!result || !Number.isSafeInteger(result.pred_id) || typeof result.revision !== 'string') throw new Error('El servidor no confirmó una revisión válida. Conservamos el borrador; verifica el resultado antes de reintentar.');
       // Start a fresh baseline only from the server; never claim local-only additions were persisted.
@@ -209,6 +222,20 @@ export function GeographyEditor({ initial, onClose, onSaved }: { initial: Draft;
       const next={...draft,farmId:String(result.pred_id),source:'server' as const,title:confirmed.features.find(f=>f.properties.kind==='predio')?.properties.name ?? draft.title,collection:confirmed,baseline:clone(confirmed)};
       setDraft(next); await persist(next); onSaved(); await qc.invalidateQueries({queryKey:['farms']});
       setReview(false);
+    } catch (e) {
+      if (payload && isConnectionFailure(e)) {
+        await enqueuePublication(payload, 'Sin conexión: el levantamiento quedó pendiente y se enviará automáticamente al reconectar.');
+      } else setMessage((e as Error).message);
+    }
+    finally { setWorking(false); }
+  };
+  const queuePublish = async () => {
+    if (draft.source === 'demo' || errors.length || gps.state !== 'idle') return;
+    setWorking(true);
+    try {
+      await persist(draft);
+      const payload = await publicationPayload();
+      await enqueuePublication(payload, 'Levantamiento guardado como pendiente. Se enviará automáticamente cuando vuelva la conexión.');
     } catch (e) { setMessage((e as Error).message); }
     finally { setWorking(false); }
   };
@@ -238,7 +265,7 @@ export function GeographyEditor({ initial, onClose, onSaved }: { initial: Draft;
       <aside className="geo-sidebar">
         <div className="geo-sidebar-title"><strong>Elementos del mapa</strong><span>{draft.collection.features.length}</span></div>
         <div className="geo-element-list">{!draft.collection.features.length ? <div className="geo-empty-small"><Layers size={25} /><strong>Empieza por la finca</strong><p>Selecciona Finca en la barra y dibuja el contorno sobre el mapa.</p></div> : draft.collection.features.map(f => <button key={f.id} className={selectedId === f.id ? 'is-selected' : ''} onClick={() => { setSelectedId(f.id); setDrawing(null); setEditing(false); }}><span className="geo-kind-dot" style={{ background: COLORS[f.properties.kind] }} /><span><strong>{f.properties.name || 'Sin nombre'}</strong><small>{LABELS[f.properties.kind]}{f.properties.code ? ` · ${f.properties.code}` : ''}</small></span>{issues.some(i => i.id === f.id && i.level === 'error') && <span className="geo-error-dot" title="Requiere revisión">!</span>}</button>)}</div>
-        {selected ? <ElementForm element={selected} collection={draft.collection} editing={editing} onChange={properties => { const collection = clone(draft.collection); const item = collection.features.find(f => f.id === selected.id)!; item.properties = properties; commit(collection, `Atributos de ${properties.name || LABELS[properties.kind]}`); }} onGeometry={geometry => setGeometry(selected.id, geometry)} onEdit={() => { setDrawing(null); setEditing(v => !v); }} onFocus={() => map.current?.focus(selected)} onDelete={() => { if (window.confirm('¿Quitar este elemento del borrador? Los registros del servidor se conservan.')) { commit({ ...draft.collection, features: draft.collection.features.filter(f => f.id !== selected.id) }, `Quitar ${selected.properties.name}`); setSelectedId(null); } }} /> : <div className="geo-attributes"><Field label="Nombre del levantamiento"><Input aria-label="Nombre del levantamiento" value={draft.title} maxLength={150} onChange={e => setDraft(d => ({ ...d, title: e.target.value, updatedAt: new Date().toISOString() }))} /></Field><p className="geo-help">Selecciona un elemento del listado o del mapa para consultar sus atributos y editarlo.</p></div>}
+        {selected ? <ElementForm element={selected} collection={draft.collection} editing={editing} error={selectedError} onChange={properties => { const collection = clone(draft.collection); const item = collection.features.find(f => f.id === selected.id)!; item.properties = properties; commit(collection, `Atributos de ${properties.name || LABELS[properties.kind]}`); }} onGeometry={geometry => setGeometry(selected.id, geometry)} onEdit={() => { setDrawing(null); setEditing(v => !v); }} onFocus={() => map.current?.focus(selected)} onDelete={() => { if (window.confirm('¿Quitar este elemento del borrador? Los registros del servidor se conservan.')) { commit({ ...draft.collection, features: draft.collection.features.filter(f => f.id !== selected.id) }, `Quitar ${selected.properties.name}`); setSelectedId(null); } }} /> : <div className="geo-attributes"><Field label="Nombre del levantamiento"><Input aria-label="Nombre del levantamiento" value={draft.title} maxLength={150} onChange={e => setDraft(d => ({ ...d, title: e.target.value, updatedAt: new Date().toISOString() }))} /></Field><p className="geo-help">Selecciona un elemento del listado o del mapa para consultar sus atributos y editarlo.</p></div>}
         {canSaveGeometry && <div className="geo-individual-save"><Button variant="secondary" block disabled={!online || working || gps.state !== 'idle'} onClick={() => { setMessage(''); setSaveElementOpen(true); }}>Guardar solo este límite en servidor</Button><p>Operación individual disponible para predios y lotes existentes.</p></div>}
         {draft.farmId && <Link className="geo-details-link" to={`/admin/cartografia/${draft.farmId}/datos`}>Ver o editar datos básicos del predio →</Link>}
       </aside>
@@ -250,7 +277,7 @@ export function GeographyEditor({ initial, onClose, onSaved }: { initial: Draft;
       <div className="geo-review-issues">{issues.length ? issues.map((i, n) => <button key={n} className={i.level === 'error' ? 'geo-error' : 'geo-warning'} onClick={() => { if (i.id) { setSelectedId(i.id); setReview(false); } }}>{i.id ? `${draft.collection.features.find(f => f.id === i.id)?.properties.name || 'Elemento'}: ` : ''}{i.message}</button>) : <p className="geo-success">Revisión local completada. El servidor volverá a validar antes de guardar.</p>}</div>
       {!canPublish && <p className="geo-notice">{capability.isPending && online ? 'Comprobando si el servidor permite guardar el levantamiento…' : 'El guardado conjunto todavía no está disponible en el servidor. Puedes conservar el borrador, exportarlo o guardar individualmente un límite existente desde su ficha.'}</p>}
       {draft.source === 'demo' && <p className="geo-warning">Este es un ejemplo de demostración. No se enviará al servidor.</p>}
-      <div className="geo-modal-actions"><Button variant="secondary" onClick={() => void persist(draft).then(() => setReview(false)).catch(e => setMessage((e as Error).message))}>Guardar borrador</Button><Button variant="secondary" onClick={() => downloadJSON(draft.collection, `sigat-borrador-${draft.id}.geojson`)}>Exportar GeoJSON</Button><Button disabled={!canPublish || working || errors.length > 0 || draft.source === 'demo' || gps.state !== 'idle'} onClick={() => void publish()}>{working ? 'Guardando…' : 'Confirmar y guardar'}</Button></div>
+      <div className="geo-modal-actions"><Button variant="secondary" onClick={() => void persist(draft).then(() => setReview(false)).catch(e => setMessage((e as Error).message))}>Guardar borrador</Button><Button variant="secondary" onClick={() => downloadJSON(draft.collection, `sigat-borrador-${draft.id}.geojson`)}>Exportar GeoJSON</Button>{!online && <Button variant="secondary" disabled={working || errors.length > 0 || draft.source === 'demo' || gps.state !== 'idle'} onClick={() => void queuePublish()}>Guardar pendiente</Button>}<Button disabled={!canPublish || working || errors.length > 0 || draft.source === 'demo' || gps.state !== 'idle'} onClick={() => void publish()}>{working ? 'Guardando…' : 'Confirmar y guardar'}</Button></div>
     </Modal>
     <Modal open={importOpen} onClose={() => { setImportOpen(false); setImported(null); }} title="Importar GeoJSON al borrador" subtitle="Previsualiza las geometrías antes de agregarlas. No se guarda nada en el servidor." width="max-w-[600px]">
       {message && <p className="geo-error" role="alert">{message}</p>}<div className="geo-form-stack"><Field label="Tipo para elementos sin categoría"><Select aria-label="Tipo de elementos importados" value={importKind} onChange={e => { setImportKind(e.target.value as Kind); setImported(null); }}>{KINDS.map(k => <option key={k} value={k}>{LABELS[k]}</option>)}</Select></Field><Field label="Archivo GeoJSON o JSON" hint="WGS84 · hasta 5 MB, 500 elementos y 20.000 vértices"><input aria-label="Archivo GeoJSON" type="file" accept=".geojson,.json,application/geo+json,application/json" onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; void loadImport(file); }} /></Field>{imported && <><p>{importFilename}: {imported.features.length} elementos válidos. Cierra esta ventana para volver al mapa actual o agrégalos al borrador.</p><div className="geo-import-preview">{imported.features.slice(0, 20).map(f => <div key={f.id}><span className="geo-kind-dot" style={{ background: COLORS[f.properties.kind] }} />{LABELS[f.properties.kind]} · {f.properties.name}</div>)}</div><Button variant="secondary" onClick={() => { setImportOpen(false); setImportPreview(true); window.setTimeout(() => map.current?.fit(), 50); }}>Previsualizar en el mapa</Button><p className="geo-help">Se conservan las geometrías; los identificadores del archivo se tratan como referencias externas. Revisa nombres, tipos y asociaciones después de importar.</p></>}<div className="geo-modal-actions"><Button variant="secondary" onClick={() => { setImportOpen(false); setImported(null); }}>Cancelar</Button><Button disabled={!imported} onClick={addImported}>Agregar al borrador</Button></div></div>

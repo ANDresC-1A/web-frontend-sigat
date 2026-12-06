@@ -13,6 +13,7 @@ import { useDataAsOf } from '@/data/hooks';
 import { fNumeric, fShort, fTime } from '@/core/utils/format';
 import { ActiveLotPicker } from './activeLot';
 import { OfflineBanner } from './OfflineBanner';
+import { SyncQueue } from '@/features/shared/SyncQueue';
 import { saveFormContext, type OfflineUnit } from '@/data/offlineProducer';
 import { selectedFarmId } from '@/data/farmSelection';
 import isotipo from '@/assets/brand/sigat-isotipo.svg';
@@ -81,6 +82,7 @@ function Shell() {
           <div className="min-w-0 flex-1"><h1 className="truncate text-[17px] font-bold leading-tight text-ink">{meta.title}</h1>{meta.subtitle && <p className="truncate text-[11px] text-ink-2">{meta.subtitle}</p>}</div>
           {online && user.role !== 'ADMIN' && <div className="order-2 flex w-full min-w-0 gap-2 sm:order-none sm:w-auto"><div className="min-w-0 flex-1"><FarmPicker /></div>{user.role === 'AGRONOMO' && <ActiveLotPicker />}</div>}
           {asOf.data && <span className="hidden shrink-0 whitespace-nowrap rounded-full border border-line px-3 py-1 text-[10px] font-medium text-ink-2 md:inline">Datos al {fShort(asOf.data)} · {fTime(asOf.data)}</span>}
+          <SyncQueue />
           <div className="relative">
             <button disabled={!online} aria-label="Notificaciones" onClick={() => setOpen(!open)} className="relative rounded-full p-2 text-ink-2 hover:bg-surface">
               <Bell size={17} />{unread > 0 && <span className="absolute right-0.5 top-0 flex h-4 min-w-4 items-center justify-center rounded-full bg-danger px-1 text-[9px] font-bold text-white">{unread}</span>}
